@@ -42,7 +42,9 @@ export const Settings = Schema.Struct({
   deploymentSendLimit24h: bounded(1, 2147483647),
   recipientCreateLimit15m: bounded(1, 5).pipe(Schema.withDecodingDefaultType(Effect.succeed(5))),
   recipientSendLimit15m: bounded(1, 10).pipe(Schema.withDecodingDefaultType(Effect.succeed(10))),
-  recipientGuessLimit15m: bounded(1, 10).pipe(Schema.withDecodingDefaultType(Effect.succeed(10))),
+  recipientGuessLimit15m: Schema.NullOr(bounded(1, 10)).pipe(
+    Schema.withDecodingDefaultType(Effect.succeed(10)),
+  ),
   selectorTimeoutMs: bounded(1, 60000).pipe(Schema.withDecodingDefaultType(Effect.succeed(2000))),
 });
 export type Settings = typeof Settings.Type;

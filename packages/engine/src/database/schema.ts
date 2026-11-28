@@ -1,12 +1,10 @@
-import { runtimeSchema, runtimeProjectSchema } from "../../runtime/schema.js";
+import { runtimeSchema, runtimeProjectSchema } from "../runtime/schema.js";
 import { SqlClient } from "effect/sql";
 import { Effect } from "effect";
 
-export default Effect.gen(function* () {
+export const createSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE SCHEMA otp_router`;
-  yield* sql`CREATE TABLE otp_router.schema_identity (singleton boolean PRIMARY KEY CHECK (singleton), baseline text NOT NULL)`;
-  yield* sql`INSERT INTO otp_router.schema_identity VALUES (true,'runtime-model-v3')`;
   yield* sql`CREATE FUNCTION otp_router.reject_identity_change() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN RAISE EXCEPTION 'Saved identity is immutable' USING ERRCODE = '23514'; END
   $$`;

@@ -36,7 +36,7 @@ Acceptance means a provider accepted a send, not that the recipient received it.
 
 Public provider/channel describe confirmed acceptance, not route selection. During another send they may still identify the earlier acceptance. Use the separate [attempt history and event feed](history.md) for complete retained evidence.
 
-Revisions advance for meaningful committed changes. Reads refresh server time without revision churn, though an overdue read can materialize expiry once. A webhook can arrive before its HTTP response; apply only higher revisions for the same subject and event kind.
+Revisions advance for meaningful committed changes. Reads refresh server time and can materialize an overdue expiry or update a verification forecast blocked by a [recipient guess quota that has since been disabled](configuration.md#recipient-guess-quota). A webhook can arrive before its HTTP response. Apply only higher revisions for the same subject and event kind.
 
 Action forecasts describe the last published transition. Use absolute retry/expiry times and server time for countdowns. A timed denial can be reconsidered after its deadline without another event. Forecasts and retry headers neither reserve capacity nor extend expiry; every action is revalidated. See [routing](routing.md).
 

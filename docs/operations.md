@@ -23,7 +23,7 @@ The example pins a router version, binds its application port to host loopback, 
 
 ## Startup and shutdown
 
-Allow startup to apply router and queue migrations; the database account needs schema/migration privileges. Never downgrade a newer schema. Readiness requires initialized local resources and PostgreSQL, not messaging-provider availability. Monitor each role independently.
+Allow startup to initialize the router baseline and apply pg-boss migrations. The database account needs schema and queue migration privileges. Never downgrade a newer schema. Readiness requires initialized local resources and PostgreSQL, not messaging-provider availability. Monitor each role independently.
 
 Keep health/metrics private. Stop traffic and new job claims before draining work. Set container shutdown time above the configured `shutdownGraceMs`. When the queue signals that a job has expired or lost its claim, only that handler is interrupted. Shutdown interrupts remaining work after its grace period and waits for cleanup. Interrupted dispatched sends remain uncertain and retain quota reservations.
 
@@ -39,13 +39,7 @@ A new upstream account requires a new account identity. Ordinary sender/template
 
 ## Database upgrades
 
-Server `0.3.0` retains the published `0.2.0` [router baseline](../packages/engine/src/database/migrations/0001_initial.ts), `runtime-model-v3`. An existing `0.2.0` database can be upgraded in place; no fresh router database or backfill is required. pg-boss manages its own schema initialization and migration history, and upgrades its schema to version 46 automatically on startup.
-
-Back up the database and preserve its cryptographic keys. Stop traffic and every old API/worker process before installing the new release, let startup complete queue migrations, and confirm readiness before restoring traffic. Do not downgrade the migrated queue schema. Coordinate runtime and extension updates using the [0.3.0 release notes](releases.md#pending-030).
-
-### Replacing 0.1.0 and earlier
-
-Published `0.1.0` and earlier databases or superseded development baselines are rejected, even when their migration number is also one. Installing `0.2.0` or later from those releases requires a fresh database. There is no incremental migration, import, or backfill, and the router never resets a database automatically. Follow the [0.2.0 replacement requirements](releases.md#published-020-replacement).
+Check the [release notes](releases.md) for the required baseline. Startup accepts the current [router baseline](../packages/engine/src/database/baseline.ts) or initializes an empty database. A different baseline requires a separate empty PostgreSQL database. pg-boss manages its own schema and migration history.
 
 Before switching, stop creation and drain old operations, verification, callbacks, and history reconciliation using the old release. Preserve the old database and keys for the required reconciliation period. Create a separate empty database for the new release, install matching configuration, initialize it, and provision projects, runtime providers/policies, and explicit assignments through administration. Point updated callers at the new service only after readiness and provisioning succeed. Never resubmit uncertain sends while moving traffic. Do not connect the new release to the old database or treat an old backup as a fresh installation.
 

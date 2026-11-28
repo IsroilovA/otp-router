@@ -12,7 +12,7 @@ import { type ChallengeMutation, VerifyResult, type VerifyInput } from "./contra
 import { DomainError } from "../errors.js";
 import { digest, equalDigest } from "../crypto.js";
 import { lockOperation, operation, replay, saveResult } from "./idempotency.js";
-import { checkQuotas, countQuotas, lockQuotas, recipientLimit } from "../delivery/quotas.js";
+import { checkQuotas, countQuotas, lockQuotas, recipientGuessLimits } from "../delivery/quotas.js";
 import {
   eraseSecrets,
   expire,
@@ -56,14 +56,8 @@ export const verifyChallenge = (
       if (previous !== undefined) return previous;
       if (initial === undefined)
         return yield* Effect.fail(new DomainError({ code: "challenge_not_found" }));
-      const limits = [
-        recipientLimit(
-          initial.delivery.recipient_token,
-          "guess",
-          config.settings.recipientGuessLimit15m,
-        ),
-      ];
-      yield* lockQuotas(limits);
+      const limits = recipientGuessLimits(config.settings, initial.delivery.recipient_token);
+      if (limits.length > 0) yield* lockQuotas(limits);
       const locked = yield* findChallenge(request.challengeId, true);
       const time = yield* databaseTime;
       const challenge = yield* expire(locked, time);
@@ -71,7 +65,7 @@ export const verifyChallenge = (
       yield* requireActive(challenge);
       if (request.input.code.length !== challenge.code_length)
         return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
-      yield* checkQuotas(limits, time);
+      if (limits.length > 0) yield* checkQuotas(limits, time);
       const secret = yield* findSecrets(challenge.id);
       if (config.settings.crypto.verification === undefined)
         return yield* Effect.die(new Error("Verification key missing"));
@@ -118,7 +112,7 @@ export const verifyChallenge = (
         });
       }
       yield* sql`UPDATE otp_router.challenges SET incorrect_guesses = incorrect_guesses + 1 WHERE id = ${challenge.id} AND verification_state = 'active'`;
-      yield* countQuotas(limits, randomUUID(), time);
+      if (limits.length > 0) yield* countQuotas(limits, randomUUID(), time);
       yield* changed(challenge.operation_id);
       const active = challenge.incorrect_guesses + 1 < challenge.max_incorrect_guesses;
       if (!active) yield* terminate(challenge, "locked", time);

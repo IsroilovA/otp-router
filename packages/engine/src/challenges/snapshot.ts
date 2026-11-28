@@ -1,7 +1,7 @@
 import type { Snapshot as DeliverySnapshot } from "../delivery/contracts.js";
 import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
-import { quotaRetryAt, recipientLimit } from "../delivery/quotas.js";
+import { quotaRetryAt, recipientGuessLimits } from "../delivery/quotas.js";
 import type { Snapshot } from "./contracts.js";
 import type { Challenge } from "./records.js";
 export const buildSnapshot = (
@@ -19,16 +19,12 @@ export const buildSnapshot = (
           ? ("already_verified" as const)
           : ("challenge_unavailable" as const),
     };
-    const retry = yield* quotaRetryAt(
-      [
-        recipientLimit(
-          challenge.delivery.recipient_token,
-          "guess",
-          config.settings.recipientGuessLimit15m,
-        ),
-      ],
-      time,
-    );
+    const retry = active
+      ? yield* quotaRetryAt(
+          recipientGuessLimits(config.settings, challenge.delivery.recipient_token),
+          time,
+        )
+      : undefined;
     const { submitCode: _submit, close: _close, ...sendActions } = delivery.actions;
     const translate = (action: typeof delivery.actions.resend): Snapshot["actions"]["resend"] =>
       action.reason === "operation_unavailable" || action.reason === "code_required"

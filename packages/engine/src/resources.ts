@@ -13,7 +13,7 @@ import { invalidateRestoredOperations } from "./maintenance.js";
 import { RouterConfig } from "./config/runtime.js";
 import { type RuntimeConfiguration } from "./config/config.js";
 import { makeDatabaseLayer } from "./database/client.js";
-import { DatabaseMigrationsLive } from "./database/migrations.js";
+import { DatabaseBaselineLive } from "./database/baseline.js";
 import { validateStoredKeys, validateDeploymentIdentity } from "./database/compatibility.js";
 import { ProviderCallbacksLive } from "./delivery/provider-callbacks.js";
 import { replayNotification } from "./notifications/send.js";
@@ -58,7 +58,7 @@ export const makeEngineLayer = (options: {
     Effect.gen(function* () {
       const database = yield* Layer.build(
         makeDatabaseLayer(options.databaseUrl).pipe(
-          Layer.tap((context) => DatabaseMigrationsLive.pipe(Layer.build, Effect.provide(context))),
+          Layer.tap((context) => DatabaseBaselineLive.pipe(Layer.build, Effect.provide(context))),
         ),
       );
       if (options.identityMode !== "restore") {

@@ -18,6 +18,10 @@ export const recipientLimit = (token: string, kind: Limit["kind"], maximum: numb
   maximum,
   windowMs: 900000,
 });
+export const recipientGuessLimits = (settings: Settings, token: string): readonly Limit[] =>
+  settings.recipientGuessLimit15m === null
+    ? []
+    : [recipientLimit(token, "guess", settings.recipientGuessLimit15m)];
 export const commonSendLimits = (settings: Settings, token: string, projectId: string) =>
   Effect.gen(function* () {
     const project = yield* findProject(projectId);

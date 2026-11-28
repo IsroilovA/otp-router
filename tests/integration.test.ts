@@ -18,6 +18,7 @@ import { challengeStatus } from "../packages/engine/src/challenges/status.js";
 import { createChallenge } from "../packages/engine/src/challenges/create.js";
 import { decrypt, operationIdentity } from "../packages/engine/src/crypto.js";
 import { verifyChallenge } from "../packages/engine/src/challenges/verify.js";
+import { DeliveryOwnerLive } from "../packages/engine/src/challenges/delivery-owner.js";
 import { RouterConfig } from "../packages/engine/src/config/runtime.js";
 import {
   type RuntimeConfiguration,
@@ -250,7 +251,6 @@ const configuration = {
     deploymentSendLimit24h: 1_000,
     recipientCreateLimit15m: 2,
     recipientSendLimit15m: 10,
-    recipientGuessLimit15m: 10,
   },
   fixtures: {
     defaultLocale: "en",
@@ -453,6 +453,16 @@ const withThreeProviders = async (): Promise<RuntimeConfiguration> => {
 };
 
 const Counts = Schema.Struct({ count: Schema.Int });
+const expectVerifyForecast = (
+  snapshot: Snapshot,
+  expected: "challenge_unavailable" | "rate_limited" | undefined,
+) => {
+  const { allowed, reason, availableAt } = snapshot.actions.verify;
+  expect(allowed).toBe(expected === undefined);
+  expect(reason).toBe(expected);
+  expect(availableAt !== undefined).toBe(expected === "rate_limited");
+};
+
 const count = async (table: string): Promise<number> => {
   if (!/^[a-z_]+$/u.test(table)) throw new Error("Unsafe integration table name");
   const result = await query(Counts, `SELECT count(*)::integer AS count FROM otp_router.${table}`);
@@ -770,8 +780,8 @@ describe("PostgreSQL integration", () => {
     }
   });
 
-  it.each(["create", "verify", "dispatch"] as const)(
-    "fails %s closed while the recipient quota is locked",
+  it.each(["create", "verify", "verify-disabled", "dispatch"] as const)(
+    "handles %s while another transaction holds the recipient quota lock",
     async (operation) => {
       const harness = currentRuntime();
       const created = await create("quota-lock-existing");
@@ -821,6 +831,12 @@ describe("PostgreSQL integration", () => {
               return await Effect.runPromise(Effect.result(harness.router.create(createRequest)));
             case "verify":
               return await Effect.runPromise(Effect.result(harness.router.verify(verifyRequest)));
+            case "verify-disabled":
+              return await harness.run(
+                Effect.result(
+                  verifyChallenge(withSettings({ recipientGuessLimit15m: null }), verifyRequest),
+                ),
+              );
             case "dispatch":
               return await harness.run(Effect.result(dispatch(harness.configuration, job.data)));
           }
@@ -830,10 +846,13 @@ describe("PostgreSQL integration", () => {
         }
       })();
       expect(outcome).toMatchObject(
-        operation === "dispatch"
-          ? { _tag: "Failure", failure: { _tag: "SqlError" } }
-          : { _tag: "Failure", failure: { code: "temporarily_unavailable" } },
+        operation === "verify-disabled"
+          ? { _tag: "Success", success: { outcome: "completed" } }
+          : operation === "dispatch"
+            ? { _tag: "Failure", failure: { _tag: "SqlError" } }
+            : { _tag: "Failure", failure: { code: "temporarily_unavailable" } },
       );
+      if (operation === "verify-disabled") return;
       expect(primary.sends).toHaveLength(0);
       expect(await count("challenges")).toBe(1);
       expect(await count("delivery_attempts")).toBe(1);
@@ -2498,8 +2517,10 @@ describe("PostgreSQL integration", () => {
     const second = await create("guess-cap-second");
     const firstId = challengeIdFrom(first);
     const secondId = challengeIdFrom(second);
+    const firstCode = await readCode(firstId);
     const secondCode = await readCode(secondId);
     const limited = withSettings({ recipientGuessLimit15m: 1 });
+    const owner = DeliveryOwnerLive.pipe(Layer.provide(Layer.succeed(RouterConfig, limited)));
     await currentRuntime().run(
       verifyChallenge(limited, {
         principalId: "backend",
@@ -2507,8 +2528,12 @@ describe("PostgreSQL integration", () => {
         key: "guess-cap-consume",
         challengeId: firstId,
         requestId: randomUUID(),
-        input: { code: "999999", purpose: "login", contextId: "session-1" },
-      }),
+        input: {
+          code: firstCode === "999999" ? "000000" : "999999",
+          purpose: "login",
+          contextId: "session-1",
+        },
+      }).pipe(Effect.provide(owner)),
     );
     const attemptCorrect = (operationKey: string) =>
       currentRuntime().run(
@@ -2523,14 +2548,18 @@ describe("PostgreSQL integration", () => {
           }),
         ),
       );
-    expect(await attemptCorrect("guess-cap-blocked-a")).toMatchObject({
+    const denied = await currentRuntime().run(challengeStatus(limited, firstId));
+    expectVerifyForecast(denied.body, "rate_limited");
+    const blocked = {
       _tag: "Failure",
-      failure: { code: "rate_limited" },
-    });
-    expect(await attemptCorrect("guess-cap-blocked-b")).toMatchObject({
-      _tag: "Failure",
-      failure: { code: "rate_limited" },
-    });
+      failure: { code: "rate_limited", retryAt: denied.body.actions.verify.availableAt },
+    };
+    expect(await attemptCorrect("guess-cap-blocked-a")).toMatchObject(blocked);
+    expect(await attemptCorrect("guess-cap-blocked-b")).toMatchObject(blocked);
+    const disabled = withSettings({ recipientGuessLimit15m: null });
+    const reopened = await currentRuntime().run(challengeStatus(disabled, firstId));
+    expect(reopened.body).toMatchObject({ revision: denied.body.revision + 1 });
+    expect(reopened.body.actions).toEqual({ ...denied.body.actions, verify: { allowed: true } });
     expect(
       await query(
         Counts,
@@ -2544,6 +2573,62 @@ describe("PostgreSQL integration", () => {
       ),
     ).toEqual([{ verification_state: "active", incorrect_guesses: 0 }]);
   });
+
+  it.each([
+    { mode: "default", settings: {}, expectedUsage: 10 },
+    { mode: "disabled", settings: { recipientGuessLimit15m: null }, expectedUsage: 0 },
+  ])(
+    "applies the $mode recipient guess setting across challenges",
+    async ({ settings, expectedUsage }) => {
+      const harness = currentRuntime();
+      const config = withSettings({ recipientCreateLimit15m: 4, ...settings });
+      const owner = DeliveryOwnerLive.pipe(Layer.provide(Layer.succeed(RouterConfig, config)));
+      for (const index of [1, 2, 3, 4]) {
+        await advanceAdmission();
+        const created = await createDirect(config, `guess-window-${index}`);
+        const challengeId = challengeIdFrom(created);
+        const code = (await readCode(challengeId)) === "999999" ? "000000" : "999999";
+        const verify = (guess: number, requestId: string) =>
+          verifyChallenge(config, {
+            principalId: "backend",
+            projectId: "demo",
+            key: `guess-window-${index}-${guess}`,
+            challengeId,
+            requestId,
+            input: { code, purpose: "login", contextId: "session-1" },
+          }).pipe(Effect.provide(owner));
+        const capped = index === 4 && expectedUsage > 0;
+        const activeForecast = capped ? "rate_limited" : undefined;
+        for (const guess of capped ? [1] : [1, 2, 3]) {
+          const locked = guess === 3;
+          const requestId = randomUUID();
+          const result = await harness.run(verify(guess, requestId));
+          expect(result.outcome).toBe("incorrect_code");
+          expect(result.body).toEqual({
+            error: {
+              code: "incorrect_code",
+              requestId,
+              ...(locked ? { reason: "locked" } : {}),
+            },
+          });
+          const snapshot = (await harness.run(challengeStatus(config, challengeId))).body;
+          expect(snapshot.reason === "locked").toBe(locked);
+          expectVerifyForecast(snapshot, locked ? "challenge_unavailable" : activeForecast);
+        }
+        expect(await harness.run(verify(4, randomUUID()).pipe(Effect.result))).toMatchObject({
+          _tag: "Failure",
+          failure: { code: capped ? "rate_limited" : "challenge_unavailable" },
+        });
+      }
+      expect(
+        await query(
+          Schema.Struct({ events: Schema.Int, allocations: Schema.Int }),
+          `SELECT (SELECT count(*)::int FROM otp_router.quota_events WHERE kind = 'guess') AS events,
+          (SELECT count(*)::int FROM otp_router.quota_allocations WHERE kind = 'guess') AS allocations`,
+        ),
+      ).toEqual([{ events: expectedUsage, allocations: expectedUsage }]);
+    },
+  );
 
   it("rejects selector timeout, rejection, expansion, and an excluded manual choice", async () => {
     const base = currentRuntime().configuration;

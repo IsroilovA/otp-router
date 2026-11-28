@@ -1,13 +1,13 @@
 import type { FixtureConfiguration as Configuration } from "./fixture.js";
 import { randomUUID } from "node:crypto";
 import { NodeServices } from "@effect/platform-node";
-import { Data, Deferred, Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
+import { Data, Deferred, Effect, Fiber, Layer, Redacted, Schema } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { SqlClient } from "effect/sql/SqlClient";
 import { PgClient } from "@effect/sql-pg";
 import { makeDatabaseLayer } from "../packages/engine/src/database/client.js";
-import { migrate } from "../packages/engine/src/database/migrations.js";
+import { initializeBaseline } from "../packages/engine/src/database/baseline.js";
 import { rows, single } from "../packages/engine/src/database/query.js";
 import { transaction } from "../packages/engine/src/database/transaction.js";
 import { FakeProvider, ProviderInstanceIdSchema } from "../packages/engine/src/providers/index.js";
@@ -292,7 +292,7 @@ describe("transaction-local queue integration", () => {
     afterAll(async () => {
       await freshDatabase?.close();
     }, 15_000);
-    it("rolls back a failed empty-database migration and coordinates fresh process starts", async () => {
+    it("rolls back an incomplete baseline install and coordinates concurrent fresh starts", async () => {
       const fresh = freshDatabase;
       if (fresh === undefined) throw new Error("Missing fresh database");
       const runtimes: IntegrationRuntime[] = [];
@@ -310,15 +310,25 @@ describe("transaction-local queue integration", () => {
         await database(
           Effect.gen(function* () {
             const sql = yield* PgClient.PgClient;
-            yield* sql`CREATE SCHEMA otp_router`;
-            const failure = yield* migrate.pipe(Effect.provide(NodeServices.layer), Effect.exit);
-            expect(Exit.isFailure(failure)).toBe(true);
-            const history = yield* single(
-              Schema.Struct({ name: Schema.NullOr(Schema.String) }),
-              sql`SELECT to_regclass('public.effect_sql_migrations')::text AS name`,
-            );
-            expect(history.name).toBeNull();
-            yield* sql`DROP SCHEMA otp_router`;
+            yield* sql`CREATE FUNCTION public.reject_baseline_table() RETURNS event_trigger LANGUAGE plpgsql AS $$
+              BEGIN RAISE EXCEPTION 'test interrupted baseline installation'; END
+            $$`;
+            yield* sql`CREATE EVENT TRIGGER reject_baseline_table ON ddl_command_start
+              WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION public.reject_baseline_table()`;
+            try {
+              expect(yield* initializeBaseline.pipe(Effect.result)).toMatchObject({
+                _tag: "Failure",
+                failure: { _tag: "SqlError" },
+              });
+              const installed = yield* single(
+                Schema.Struct({ present: Schema.Boolean }),
+                sql`SELECT to_regnamespace('otp_router') IS NOT NULL AS present`,
+              );
+              expect(installed.present).toBe(false);
+            } finally {
+              yield* sql`DROP EVENT TRIGGER reject_baseline_table`;
+              yield* sql`DROP FUNCTION public.reject_baseline_table()`;
+            }
           }),
         );
         const starts = await Promise.allSettled(
@@ -332,64 +342,17 @@ describe("transaction-local queue integration", () => {
         const first = runtimes[0];
         if (first === undefined) throw new Error("No runtime started");
         expect(
-          (
-            await first.run(
-              rows(
-                Schema.Struct({ migration_id: Schema.Int }),
-                first.pg`SELECT migration_id FROM effect_sql_migrations ORDER BY migration_id`,
-              ),
-            )
-          ).map((row) => row.migration_id),
-        ).toEqual([1]);
+          await first.run(
+            single(
+              Schema.Struct({ baseline: Schema.String, has_migration_history: Schema.Boolean }),
+              first.pg`SELECT baseline, to_regclass('public.effect_sql_migrations') IS NOT NULL AS has_migration_history
+                  FROM otp_router.schema_identity WHERE singleton`,
+            ),
+          ),
+        ).toEqual({ baseline: "runtime-model-v4", has_migration_history: false });
       } finally {
         await Promise.all(runtimes.map((runtime) => runtime.close()));
       }
     });
-  });
-
-  it("keeps migration history in public when the application schema leads the search path", async () => {
-    const h = current();
-    await h.run(
-      h.pg.withTransaction(
-        Effect.gen(function* () {
-          yield* h.pg`SET LOCAL search_path TO otp_router, public`;
-          yield* migrate.pipe(Effect.provide(NodeServices.layer));
-          const history = yield* single(
-            Schema.Struct({ shadow: Schema.NullOr(Schema.String), count: Schema.Number }),
-            h.pg`SELECT to_regclass('otp_router.effect_sql_migrations')::text AS shadow,
-              (SELECT count(*)::integer FROM public.effect_sql_migrations) AS count`,
-          );
-          expect(history).toEqual({ shadow: null, count: 1 });
-        }),
-      ),
-    );
-  });
-
-  it("coordinates concurrent migration starts and rejects a future schema", async () => {
-    const h = current();
-    await Promise.all([
-      h.run(migrate.pipe(Effect.provide(NodeServices.layer))),
-      h.run(migrate.pipe(Effect.provide(NodeServices.layer))),
-    ]);
-    expect(
-      (
-        await h.run(
-          single(
-            Schema.Struct({ count: Schema.Number }),
-            h.pg`SELECT count(*)::float8 AS count FROM effect_sql_migrations`,
-          ),
-        )
-      ).count,
-    ).toBe(1);
-    await h.run(
-      h.pg`INSERT INTO effect_sql_migrations(migration_id,name) VALUES (999,'future_test_fixture')`,
-    );
-    try {
-      expect(
-        Exit.isFailure(await h.run(migrate.pipe(Effect.provide(NodeServices.layer), Effect.exit))),
-      ).toBe(true);
-    } finally {
-      await h.run(h.pg`DELETE FROM effect_sql_migrations WHERE migration_id = 999`);
-    }
   });
 });

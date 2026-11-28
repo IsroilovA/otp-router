@@ -17,27 +17,11 @@ Server Releases include OpenAPI, an image digest reference, and SHA-256 checksum
 
 Versions below `1.0.0` may break compatibility. Release notes must identify supported client/server pairings and upgrade steps for breaking changes. Schema changes follow the [database upgrade procedure](operations.md#database-upgrades). Deployment requirements belong in the [operations guide](operations.md).
 
-## Pending 0.3.0
+## Server 0.4.0
 
-Server `0.3.0` and client `0.3.0` target each other and upgrade published `server-v0.2.0` / `client-v0.2.0`. These source versions prepare publication; merging, artifact publication, and deployment are separate actions.
+Client `0.3.0` supports server `0.4.0` and `0.3.0` through the same `/v1` HTTP contract. Server `0.4.0` adds the [deployment option to disable recipient guess quotas](configuration.md#recipient-guess-quota).
 
-Update host runtimes to Node.js 26.12.1 or newer and use pnpm 12.15.0. Client packaging and publication use npm 12.2.1. Containers use Node 26 on Debian Trixie; PostgreSQL images remain pinned to 18.6.
-
-Rebuild trusted deployment extensions against the pinned stable Effect `4.0.5` package set. Replace imports from `effect/unstable/http`, `effect/unstable/httpapi`, `effect/unstable/sql`, and `effect/unstable/observability` with the exported `effect/http`, `effect/http-api`, `effect/sql`, and `effect/observability` entrypoints. Some integration APIs remain marked unstable by Effect; the [compiler configuration](../tsconfig.base.json) explicitly allows the integrations this project adopts.
-
-The HTTP contract and router database baseline are unchanged from `0.2.0`; no fresh router database or backfill is required. pg-boss upgrades its own schema to version 46 automatically during startup. Follow the [database upgrade procedure](operations.md#database-upgrades) before restarting the deployment.
-
-## Published 0.2.0 replacement
-
-Published server `0.2.0` and client `0.2.0` replaced `0.1.0` and earlier releases. Upgrading from those older releases still requires a separate fresh database and the [database replacement procedure](operations.md#replacing-010-and-earlier), including retention of the old deployment's data and keys. No migration, import, or backfill is supplied.
-
-For that replacement, update integrations together:
-- Remove the deployment project catalog and principal `projectIds`. Configure administrator credentials, backend principal identities, and administration ceilings; provision projects and grants through [project administration](projects.md). Direct engine calls must supply the authenticated principal ID.
-- Remove static provider and policy catalogs. Register installed adapters and versioned selectors, configure runtime administration permissions, and provision accounts, credentials, instances, policies, and assignments through [runtime administration](runtime-configuration.md). Custom adapters must implement [provider contract version 2](plugins.md#providers), with separate account identity, send secrets, callback secrets, execution settings, and templates.
-- Update runtime command consumers to the [current schemas](../packages/engine/src/runtime/contracts.ts). Commands constrain payloads to resource kinds; account grants require `allInstances: true`, and allowance scopes support limit edits without lifecycle commands or lifecycle metadata.
-- Update strict authorization and event consumers for the optional [integration reference](api.md#integration-correlation). Preserve its presence and exact value on retries, and continue using attempt IDs for reservation identity.
-
-Workspace integrations import history services and contracts from `@otp-router/engine/history`. The former history exports from `@otp-router/engine/delivery` and authentication exports from `@otp-router/server/api` are removed without aliases. Update source imports directly. This module reorganization does not change the HTTP contract or database baseline.
+Server `0.4.0` requires a fresh PostgreSQL database. It installs the `runtime-model-v4` baseline directly and rejects previous and unknown baselines. Follow the [database replacement procedure](operations.md#database-upgrades) and provision the new database before switching traffic.
 
 ## Changelog
 

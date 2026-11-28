@@ -32,7 +32,6 @@
           "@effect/platform-node/NodeRuntime",
           "@effect/platform-node/NodeServices",
           "@effect/sql-pg/PgClient",
-          "@effect/sql-pg/PgMigrator",
           "@effect/vitest",
           "effect/http",
           "effect/http-api",
