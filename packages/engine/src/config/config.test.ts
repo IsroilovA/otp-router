@@ -52,6 +52,30 @@ const base: Configuration = {
   },
   adapters: [FakeProvider],
 };
+
+it.effect("decodes the recipient guess quota and fingerprints its effective setting", () =>
+  Effect.gen(function* () {
+    const defaults = yield* loadConfiguration(base);
+    const explicit = (recipientGuessLimit15m: number | null) =>
+      loadConfiguration({ ...base, settings: { ...base.settings, recipientGuessLimit15m } });
+    const maximum = yield* explicit(10);
+    const minimum = yield* explicit(1);
+    const disabled = yield* explicit(null);
+    expect(defaults.settings.recipientGuessLimit15m).toBe(10);
+    expect(maximum.settings.recipientGuessLimit15m).toBe(10);
+    expect(minimum.settings.recipientGuessLimit15m).toBe(1);
+    expect(disabled.settings.recipientGuessLimit15m).toBeNull();
+    expect(defaults.capabilityFingerprint).toBe(maximum.capabilityFingerprint);
+    expect(
+      new Set([
+        maximum.capabilityFingerprint,
+        minimum.capabilityFingerprint,
+        disabled.capabilityFingerprint,
+      ]).size,
+    ).toBe(3);
+  }),
+);
+
 it.effect(
   "rejects unsupported fallback/retry configuration, invalid bounds and reused secret keys",
   () =>
@@ -62,6 +86,9 @@ it.effect(
         { ...base.settings, deploymentSendLimit24h: 0 },
         { ...base.settings, deploymentSendLimit15m: 2147483648 },
         { ...base.settings, deploymentSendLimit24h: 2147483648 },
+        { ...base.settings, recipientGuessLimit15m: 0 },
+        { ...base.settings, recipientGuessLimit15m: 1.5 },
+        { ...base.settings, recipientGuessLimit15m: 11 },
         ...[
           "http://example.com/hooks",
           "https://user:password@example.com/hooks",

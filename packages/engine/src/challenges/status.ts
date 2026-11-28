@@ -4,7 +4,7 @@ import { databaseTime } from "../database/transaction.js";
 import type { StatusResult } from "./contracts.js";
 import { domainTransaction } from "../delivery/transaction.js";
 import { expire, findChallenge } from "./store.js";
-import { snapshot } from "./publication.js";
+import { publish, snapshot } from "./publication.js";
 
 export const challengeStatus = (config: RuntimeConfiguration, id: string) =>
   domainTransaction(
@@ -13,6 +13,14 @@ export const challengeStatus = (config: RuntimeConfiguration, id: string) =>
       const locked = yield* findChallenge(id, true);
       const time = yield* databaseTime;
       const challenge = yield* expire(locked, time);
+      const delivery = challenge.delivery.public_snapshot;
+      if (
+        config.settings.recipientGuessLimit15m === null &&
+        challenge.verification_state === "active" &&
+        challenge.public_snapshot?.actions.verify.reason === "rate_limited" &&
+        delivery !== null
+      )
+        yield* publish(config, challenge, delivery, time);
       return {
         outcome: "completed",
         replayed: false,

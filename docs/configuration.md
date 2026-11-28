@@ -6,6 +6,10 @@ Deployment configuration owns installed adapter implementations and schema suppo
 
 Provider accounts, credentials, instance settings, policies, project settings, assignments, and shared allowances are administered in PostgreSQL. There is no static provider/policy catalog, startup provisioning, import path, or second source of truth. A fresh database has no projects or runtime resources. Follow [runtime configuration](runtime-configuration.md) and [project administration](projects.md) before enabling callers.
 
+## Recipient guess quota
+
+Set `engine.settings.recipientGuessLimit15m` to `null` in `router.config.ts` to disable the rolling recipient quota for managed verification. Omit the setting for the default of 10, or specify an integer from 1 to 10. Use the same setting across API and worker roles. See [verification and abuse limits](security.md#verification-and-abuse-limits) for enforcement.
+
 ## Policies
 
 Choose ordered instance IDs, purposes, managed/external capabilities, code and lifetime bounds, manual permissions, locale fallbacks, and automatic fallback mode through administration. Templates and locales belong to immutable instance revisions. Selectors may only narrow or reorder authorized steps; they cannot send or relax policy limits. Shared allowance scopes control account budgets across projects without resetting accumulated usage.
@@ -20,4 +24,4 @@ A database belongs to one deployment and stable recipient-lookup key. Keep both 
 
 `--check-config` validates the deployment entry without core database access or sends. Custom executable configuration can have its own side effects. Runtime administration validates resource schemas, references, constraints, and local template coverage; it does not test provider credentials remotely.
 
-`--check-schema` applies the initial migration and initializes database identity and queues. It changes PostgreSQL and requires migration privileges, but opens no application listener and sends no messages. Old baselines are explicitly rejected; see [fresh-database installation](operations.md#database-upgrades).
+`--check-schema` installs or verifies the router baseline and initializes database identity and queues. It changes PostgreSQL and requires schema and queue migration privileges. See [fresh-database installation](operations.md#database-upgrades).

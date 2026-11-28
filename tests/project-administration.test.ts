@@ -1,5 +1,4 @@
 import type { FixtureConfiguration as Configuration } from "./fixture.js";
-import { NodeServices } from "@effect/platform-node";
 import { randomUUID } from "node:crypto";
 import { Effect, Layer, Schema } from "effect";
 import { beforeAll, beforeEach, afterAll, expect, it } from "vitest";
@@ -20,7 +19,7 @@ import {
   type IntegrationRuntime,
 } from "./fixture.js";
 import { rows } from "../packages/engine/src/database/query.js";
-import { migrate } from "../packages/engine/src/database/migrations.js";
+import { initializeBaseline } from "../packages/engine/src/database/baseline.js";
 import { dispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { DeliveryJob, deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { cleanupAdminReceipts } from "../packages/engine/src/projects/retention.js";
@@ -622,24 +621,20 @@ it("rejects old schema baselines and incompatible live capabilities without chan
         .withTransaction(
           Effect.gen(function* () {
             yield* sql`ALTER TABLE otp_router.schema_identity RENAME TO old_identity`;
-            yield* migrate.pipe(Effect.provide(NodeServices.layer));
+            yield* initializeBaseline;
           }),
         )
         .pipe(Effect.result),
     ),
   ).toMatchObject({ _tag: "Failure", failure: { _tag: "SchemaCompatibilityError" } });
-  for (const baseline of [
-    "project-administration-integration-reference-v1",
-    "runtime-configuration-v1",
-    "runtime-configuration-v2",
-  ])
+  for (const baseline of ["runtime-model-v3", "unknown-future-baseline"])
     expect(
       await app().run(
         sql
           .withTransaction(
             Effect.gen(function* () {
               yield* sql`UPDATE otp_router.schema_identity SET baseline = ${baseline} WHERE singleton`;
-              yield* migrate.pipe(Effect.provide(NodeServices.layer));
+              yield* initializeBaseline;
             }),
           )
           .pipe(Effect.result),
@@ -647,6 +642,7 @@ it("rejects old schema baselines and incompatible live capabilities without chan
     ).toMatchObject({ _tag: "Failure", failure: { _tag: "SchemaCompatibilityError" } });
   for (const settings of [
     { ...configuration.settings, historyRetentionDays: 1 },
+    { ...configuration.settings, recipientGuessLimit15m: null },
     {
       ...configuration.settings,
       webhook: {

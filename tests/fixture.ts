@@ -32,7 +32,7 @@ import { RouterLive } from "../packages/engine/src/challenges/service.js";
 import { RouterConfig } from "../packages/engine/src/config/runtime.js";
 import { type RuntimeConfiguration } from "../packages/engine/src/config/config.js";
 import { makeDatabaseLayer } from "../packages/engine/src/database/client.js";
-import { DatabaseMigrationsLive } from "../packages/engine/src/database/migrations.js";
+import { DatabaseBaselineLive } from "../packages/engine/src/database/baseline.js";
 import { Queue, makeQueueLayer } from "../packages/engine/src/queue/client.js";
 import { initializeQueues } from "../packages/engine/src/queue/jobs.js";
 
@@ -183,7 +183,7 @@ export const startRuntime = async (
     const databaseContext = await Effect.runPromise(
       buildInScope(
         makeDatabaseLayer(Redacted.make(databaseUrl)).pipe(
-          Layer.tap((context) => DatabaseMigrationsLive.pipe(Layer.build, Effect.provide(context))),
+          Layer.tap((context) => DatabaseBaselineLive.pipe(Layer.build, Effect.provide(context))),
           Layer.provide(NodeServices.layer),
         ),
         scope,

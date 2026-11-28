@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ const temporary = directory.path;
 const Pack = Schema.Struct({
   "@otp-router/client": Schema.Struct({
     filename: Schema.String,
+    version: Schema.String,
     files: Schema.Array(Schema.Struct({ path: Schema.String })),
   }),
 });
@@ -17,11 +18,37 @@ const output = execFileSync("npm", ["pack", "--json", "--pack-destination", temp
   encoding: "utf8",
 });
 const packed = Schema.decodeUnknownSync(Pack)(JSON.parse(output))["@otp-router/client"];
-execFileSync(
+const publication = spawnSync(
   "npm",
-  ["publish", "--dry-run", "--access", "public", "--tag", "next", join(temporary, packed.filename)],
-  { stdio: "inherit" },
+  [
+    "publish",
+    "--dry-run",
+    "--json",
+    "--access",
+    "public",
+    "--tag",
+    "next",
+    join(temporary, packed.filename),
+  ],
+  { encoding: "utf8" },
 );
+if (publication.error !== undefined) throw publication.error;
+if (publication.status === 0) {
+  process.stdout.write(publication.stdout);
+} else {
+  const publishedVersion = Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        summary: Schema.Literal(
+          `You cannot publish over the previously published versions: ${packed.version}.`,
+        ),
+      }),
+    }),
+  );
+  if (Schema.decodeUnknownResult(publishedVersion)(publication.stdout)._tag !== "Success")
+    throw new Error(`npm publish dry run failed: ${publication.stderr}`);
+  process.stdout.write(`npm confirmed that client ${packed.version} is already published.\n`);
+}
 assert.ok(packed.files.some((file) => file.path === "LICENSE"));
 assert.ok(packed.files.some((file) => file.path === "README.md"));
 assert.ok(

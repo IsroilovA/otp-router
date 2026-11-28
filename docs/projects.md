@@ -36,7 +36,7 @@ Temporary authorizer-imposed blocks are separate from administrative suspension.
 
 ## Limits and history
 
-Normal recipient creation, send, guess, and cooldown usage is scoped to the project. Managed and external delivery share admission and send usage within that project. Changing purpose or policy does not reset that usage.
+Recipient usage for creation, sends, cooldowns, and enabled guess quotas is scoped to the project. Managed and external delivery share admission and send usage within that project. Usage persists across purposes, policies, channels, and operations.
 
 Project aggregate limits apply across both capabilities, using current settings at dispatch without resetting existing usage. Shared provider-account limits and deployment ceilings remain independent protections across projects. Limits count provider invocations, not monetary cost. The integrating application's public endpoints still need their own abuse controls.
 
