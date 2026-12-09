@@ -4,6 +4,8 @@ Use `@otp-router/client` from a trusted Node.js backend. Check the [release note
 
 The [package README](../packages/client/README.md) covers installation, configuration, errors, timeouts, and the `@otp-router/client/testing` fixture builders; exported declarations define signatures and DTO fields. The [runnable example](../examples/client/README.md) exercises both capabilities with fake providers.
 
+For your own tests, [`@otp-router/testing`](../packages/testing/README.md) runs the real router in-process and supplies a `fetch` for both clients, with controls for time, provider outcomes, and lost responses.
+
 Creation and preparation DTOs support the optional [integration reference](api.md#integration-correlation). Keep its original presence and value when retrying; response and history DTOs expose it when supplied.
 
 Follow the [HTTP idempotency contract](api.md#idempotency) and [project isolation rules](projects.md). The opt-in `retry` option implements its bounded same-key retry for ambiguous failures only; see the package README for the retryable outcomes. Timeouts and cancellation do not undo durable server work. Use [history cursors](history.md) to reconcile retained evidence; the client does not poll or maintain projections.

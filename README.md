@@ -11,7 +11,7 @@ Start with [local setup](docs/running.md). The examples use fake providers and s
 - [Managed and external capabilities](docs/engine.md)
 - [Routing](docs/routing.md), [verification and security](docs/security.md), and [consistency guarantees](docs/data-model.md)
 - [HTTP integration](docs/api.md), [projects](docs/projects.md), and [outbound webhooks](docs/webhooks.md)
-- [TypeScript client](docs/client.md), [releases](docs/releases.md), and [changelog](CHANGELOG.md)
+- [TypeScript client](docs/client.md), [in-memory test router](packages/testing/README.md), [releases](docs/releases.md), and [changelog](CHANGELOG.md)
 - [Attempt history](docs/history.md) and [send authorization](docs/authorization.md)
 - [Deployment configuration](docs/configuration.md), [runtime configuration](docs/runtime-configuration.md), and [provider extensions](docs/plugins.md)
 - [Deployment and recovery](docs/operations.md)
@@ -32,6 +32,6 @@ pnpm test
 
 Stable Effect packages include integration APIs marked unstable. Adopted integrations are explicitly allowed in [the compiler configuration](tsconfig.base.json); review them when upgrading the exact package pins. Other unstable API use remains checked.
 
-The server is distributed as a container image and the backend TypeScript client as `@otp-router/client`. Publishing setup and the release process are described in the [release guide](docs/releases.md). Engine and server workspace packages remain private npm packages.
+The server is distributed as a container image, the backend TypeScript client as `@otp-router/client`, and the in-memory test router as `@otp-router/testing`. Publishing setup and the release process are described in the [release guide](docs/releases.md). Engine and server workspace packages remain private npm packages.
 
 Licensed under [MIT](LICENSE). Copyright 2026 Alisher Isorilov.

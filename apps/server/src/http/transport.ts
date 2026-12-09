@@ -18,6 +18,7 @@ import { makeAdminHandlers } from "./projects/handlers.js";
 import { makeRuntimeHandlers } from "./runtime/handlers.js";
 import { makeWebhookHandlers } from "./callbacks/handlers.js";
 import { WebhookHandler } from "./callbacks/contracts.js";
+import { WebhooksLive } from "./callbacks/service.js";
 
 const DEFAULT_WEBHOOK_BODY_LIMIT = 256 * 1024;
 
@@ -82,6 +83,10 @@ export const makeHttpApiLayer = (options: HttpTransportOptions) => {
     Layer.provide(HttpRouter.middleware(httpResponseMiddleware).layer),
   );
 };
+
+// The public HTTP API over engine services. The server listener and in-process embeddings share it.
+export const makeApplicationHttpLayer = (options: HttpTransportOptions) =>
+  makeHttpApiLayer(options).pipe(HttpRouter.provideRequest(WebhooksLive));
 
 export const makeWebHandler = (options: HttpTransportOptions, dependencies: HttpDependencies) => {
   const api = makeHttpApiLayer(options).pipe(

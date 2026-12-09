@@ -4,8 +4,8 @@ import { cleanup } from "../packages/engine/src/maintenance.js";
 import { makeWebHandler } from "../apps/server/src/http/transport.js";
 import { WebhookError } from "../apps/server/src/http/callbacks/contracts.js";
 import { randomUUID } from "node:crypto";
-import { Effect, Layer, Schema } from "effect";
-import { beforeAll, afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer, Logger, Schema } from "effect";
+import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
 import {
   FakeProvider,
   ProviderInstance,
@@ -203,14 +203,21 @@ describe("independent durable external code delivery", () => {
     expect(await counts()).toMatchObject({ attempts: 0, sends: 0 });
     await app().run(validateStoredKeys(app().configuration.settings));
     const submission = submit(prepared.body.operationId);
-    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
-    const attached = await Effect.runPromise(app().delivery.submitCode(submission));
-    const logs = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+    const output: string[] = [];
+    const attached = await Effect.runPromise(
+      app()
+        .delivery.submitCode(submission)
+        .pipe(
+          Effect.provide(
+            Logger.layer([Logger.map(Logger.formatJson, (line) => output.push(line))]),
+          ),
+        ),
+    );
+    const logs = output.join("\n");
     expect(logs).toContain('"operation":"delivery.submitCode"');
     expect(logs).toContain(`"requestId":"${submission.requestId}"`);
     expect(logs).not.toContain(submission.input.code);
     expect(logs).not.toContain("Flow.Attach:AbC-09");
-    output.mockRestore();
     expect(attached.body.expiresAt).toBe(prepared.body.expiresAt);
     expect(attached.body.integrationReference).toBe("Flow.Attach:AbC-09");
     await runQueued();

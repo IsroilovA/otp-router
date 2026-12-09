@@ -48,6 +48,8 @@ jobs:
         run: npm install --global npm@12.2.3
       - if: matrix.runner == 'ubuntu-latest'
         run: pnpm --filter @otp-router/client pack:check
+      - if: matrix.runner == 'ubuntu-latest'
+        run: pnpm --filter @otp-router/testing pack:check
       - run: docker build -f apps/server/Dockerfile -t otp-router:smoke .
       - run: scripts/docker-smoke.sh otp-router:smoke
 
@@ -155,13 +157,19 @@ jobs:
           fi
           node scripts/release/github-release.ts server
 
-  client:
+  npm:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: distribution
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [client, testing]
     runs-on: ubuntu-latest
+    env:
+      PACKAGE: ${{ matrix.package }}
     timeout-minutes: 30
     concurrency:
-      group: publish-client
+      group: publish-${{ matrix.package }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -179,7 +187,7 @@ jobs:
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - id: plan
-        run: node scripts/release/plan.ts client
+        run: node scripts/release/plan.ts "$PACKAGE"
       - if: steps.plan.outputs.state != 'skip'
         run: npm install --global npm@12.2.3
       - if: steps.plan.outputs.state != 'skip'
@@ -189,7 +197,7 @@ jobs:
         run: |
           npm pack --json --pack-destination "$RUNNER_TEMP" > "$RUNNER_TEMP/pack.json"
           node ../../scripts/release/read-pack.ts "$RUNNER_TEMP/pack.json"
-        working-directory: packages/client
+        working-directory: packages/${{ matrix.package }}
       - name: Check exact npm version and publish if absent
         if: steps.plan.outputs.state != 'skip'
         env:
@@ -197,19 +205,19 @@ jobs:
           RELEASE_STATE: ${{ steps.plan.outputs.state }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
         run: |
-          if npm view "@otp-router/client@$VERSION" dist.integrity --registry=https://registry.npmjs.org > "$RUNNER_TEMP/registry-integrity" 2> "$RUNNER_TEMP/npm-view.err"; then
+          if npm view "@otp-router/$PACKAGE@$VERSION" dist.integrity --registry=https://registry.npmjs.org > "$RUNNER_TEMP/registry-integrity" 2> "$RUNNER_TEMP/npm-view.err"; then
             node scripts/release/check-integrity.ts "$RUNNER_TEMP/registry-integrity" "$RUNNER_TEMP/pack.json"
           elif grep -q 'E404' "$RUNNER_TEMP/npm-view.err"; then
             if [ "$RELEASE_STATE" = recover ]; then
               echo 'A tag exists at this commit, but the exact npm version is absent' >&2
               exit 1
             fi
-            npm publish "$RUNNER_TEMP/otp-router-client-$VERSION.tgz" --access public --tag "$CHANNEL"
+            npm publish "$RUNNER_TEMP/otp-router-$PACKAGE-$VERSION.tgz" --access public --tag "$CHANNEL"
           else
             cat "$RUNNER_TEMP/npm-view.err" >&2
             exit 1
           fi
-      - name: Create client tag and GitHub Release
+      - name: Create package tag and GitHub Release
         if: steps.plan.outputs.state != 'skip'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -221,4 +229,4 @@ jobs:
           if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" > /dev/null
           fi
-          node scripts/release/github-release.ts client
+          node scripts/release/github-release.ts "$PACKAGE"

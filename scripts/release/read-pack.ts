@@ -3,25 +3,32 @@ import { Schema } from "effect";
 import { valid } from "semver";
 
 const Version = Schema.String.check(Schema.makeFilter((value) => valid(value) !== null));
+const Name = Schema.Literals(["@otp-router/client", "@otp-router/testing"]);
 
-const Pack = Schema.Struct({
-  "@otp-router/client": Schema.Struct({
-    name: Schema.Literal("@otp-router/client"),
-    version: Version,
-    filename: Schema.String.check(Schema.isPattern(/^otp-router-client-[0-9A-Za-z.-]+\.tgz$/)),
-    integrity: Schema.String.check(Schema.isPattern(/^sha512-[A-Za-z0-9+/]+={0,2}$/)),
-  }),
-});
-const path = Schema.decodeUnknownSync(Schema.NonEmptyString)(process.argv[2]);
-const packed = Schema.decodeUnknownSync(Pack)(JSON.parse(readFileSync(path, "utf8")))[
-  "@otp-router/client"
-];
-const manifest = Schema.decodeUnknownSync(Schema.Struct({ version: Version }))(
+// Run in the package directory: the packed tarball must match its manifest name and version.
+const manifest = Schema.decodeUnknownSync(Schema.Struct({ name: Name, version: Version }))(
   JSON.parse(readFileSync("package.json", "utf8")),
 );
-if (packed.version !== manifest.version) {
-  throw new Error("Packed client version does not match its manifest");
+const tarball = `${manifest.name.slice(1).replace("/", "-")}-${manifest.version}.tgz`;
+const Pack = Schema.Record(
+  Schema.String,
+  Schema.Struct({
+    name: Name,
+    version: Version,
+    filename: Schema.String,
+    integrity: Schema.String.check(Schema.isPattern(/^sha512-[A-Za-z0-9+/]+={0,2}$/)),
+  }),
+);
+const path = Schema.decodeUnknownSync(Schema.NonEmptyString)(process.argv[2]);
+const packed = Schema.decodeUnknownSync(Pack)(JSON.parse(readFileSync(path, "utf8")))[
+  manifest.name
+];
+if (packed?.name !== manifest.name) {
+  throw new Error("Packed package name does not match its manifest");
 }
-if (packed.filename !== `otp-router-client-${manifest.version}.tgz`) {
-  throw new Error("Unexpected client tarball filename");
+if (packed.version !== manifest.version) {
+  throw new Error("Packed package version does not match its manifest");
+}
+if (packed.filename !== tarball) {
+  throw new Error("Unexpected package tarball filename");
 }

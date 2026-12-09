@@ -9,7 +9,7 @@ const Version = Schema.String.check(
 );
 
 const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
-const Product = Schema.Literals(["server", "client"]);
+const Product = Schema.Literals(["server", "client", "testing"]);
 const Environment = Schema.Struct({
   GITHUB_REF: Schema.Literal("refs/heads/main"),
   GITHUB_SHA: Sha,
@@ -24,7 +24,7 @@ const git = (...args: ReadonlyArray<string>): string =>
 const product = Schema.decodeUnknownSync(Product)(process.argv[2]);
 const environment = Schema.decodeUnknownSync(Environment)(process.env);
 const manifestPath =
-  product === "server" ? "apps/server/package.json" : "packages/client/package.json";
+  product === "server" ? "apps/server/package.json" : `packages/${product}/package.json`;
 const manifest = Schema.decodeUnknownSync(Manifest)(JSON.parse(readFileSync(manifestPath, "utf8")));
 if (manifest.name !== `@otp-router/${product}`)
   throw new Error(`Unexpected name in ${manifestPath}`);

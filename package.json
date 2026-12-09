@@ -9,7 +9,7 @@
     "node": ">=26.14.0"
   },
   "scripts": {
-    "build": "pnpm --filter @otp-router/engine build && pnpm --filter @otp-router/server build && pnpm --filter @otp-router/client build",
+    "build": "pnpm --filter @otp-router/engine build && pnpm --filter @otp-router/server build && pnpm --filter @otp-router/client build && pnpm --filter @otp-router/testing build",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check",
     "format": "biome format --write .",
     "format:check": "biome format .",

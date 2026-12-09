@@ -20,7 +20,10 @@ test("npm 12 pack metadata gates publication on the manifest version and registr
       cwd: directory,
       encoding: "utf8",
     });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ version: "0.2.0" }));
+  writeFileSync(
+    join(directory, "package.json"),
+    JSON.stringify({ name: "@otp-router/client", version: "0.2.0" }),
+  );
   writeFileSync(packPath, JSON.stringify({ "@otp-router/client": packed }));
   writeFileSync(registryPath, `${packed.integrity}\n`);
   expect(run("read-pack.ts", packPath).status).toBe(0);
@@ -30,16 +33,29 @@ test("npm 12 pack metadata gates publication on the manifest version and registr
   expect(run("check-integrity.ts", registryPath, packPath).stderr).toContain(
     "Existing npm version differs",
   );
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ version: "0.3.0" }));
-  expect(run("read-pack.ts", packPath).stderr).toContain(
-    "Packed client version does not match its manifest",
+  writeFileSync(
+    join(directory, "package.json"),
+    JSON.stringify({ name: "@otp-router/client", version: "0.3.0" }),
   );
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ version: "0.2.0" }));
+  expect(run("read-pack.ts", packPath).stderr).toContain(
+    "Packed package version does not match its manifest",
+  );
+  writeFileSync(
+    join(directory, "package.json"),
+    JSON.stringify({ name: "@otp-router/client", version: "0.2.0" }),
+  );
   writeFileSync(
     packPath,
     JSON.stringify({
       "@otp-router/client": { ...packed, filename: "otp-router-client-0.3.0.tgz" },
     }),
   );
-  expect(run("read-pack.ts", packPath).stderr).toContain("Unexpected client tarball filename");
+  expect(run("read-pack.ts", packPath).stderr).toContain("Unexpected package tarball filename");
+  writeFileSync(
+    join(directory, "package.json"),
+    JSON.stringify({ name: "@otp-router/testing", version: "0.2.0" }),
+  );
+  expect(run("read-pack.ts", packPath).stderr).toContain(
+    "Packed package name does not match its manifest",
+  );
 });

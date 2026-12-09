@@ -201,7 +201,7 @@ export default defineConfig({
       },
     },
     {
-      files: ["apps/server/src/**/*.ts", "examples/**/*.ts"],
+      files: ["apps/server/src/**/*.ts", "examples/**/*.ts", "packages/testing/**/*.ts"],
       rules: {
         "no-restricted-imports": [
           "error",

@@ -28,6 +28,10 @@
     "./api": {
       "types": "./dist/http/api.d.ts",
       "import": "./dist/http/api.js"
+    },
+    "./http": {
+      "types": "./dist/http/transport.d.ts",
+      "import": "./dist/http/transport.js"
     }
   },
   "files": [
