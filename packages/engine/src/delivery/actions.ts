@@ -10,7 +10,7 @@ import { findOperation, findAttempt, requireActive } from "./store.js";
 import {
   availableProviders,
   resolveChoice,
-  nextProvider,
+  resendTarget,
   userSendBlock,
   withAdmissionCooldown,
   type ProviderAvailability,
@@ -26,15 +26,7 @@ const selectTarget = (
     case "select":
       return resolveChoice(operation.snapshot, input.choice, available);
     case "resend": {
-      const target = available.find(
-        ({ provider }) => provider.providerInstanceId === current.provider_instance_id,
-      );
-      return target === undefined
-        ? Effect.fail(new DomainError({ code: "delivery_unavailable" }))
-        : Effect.succeed(target);
-    }
-    case "next": {
-      const target = nextProvider(available, current.route_position);
+      const target = resendTarget(available, current);
       return target === undefined
         ? Effect.fail(new DomainError({ code: "delivery_unavailable" }))
         : Effect.succeed(target);

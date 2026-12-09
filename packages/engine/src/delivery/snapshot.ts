@@ -6,16 +6,17 @@ import type { RuntimeConfiguration } from "../config/config.js";
 import {
   availableProviders,
   chooseAvailable,
-  nextProvider,
+  resendTarget,
   userSendBlock,
   withAdmissionCooldown,
   type ProviderAvailability,
 } from "./eligibility.js";
 import type { Snapshot } from "./contracts.js";
+import type { DeliveryInput } from "./input.js";
 import type { Attempt, Operation } from "./records.js";
 import { findAttempt } from "./store.js";
 
-type Action = Snapshot["actions"]["resend"];
+type Action = Snapshot["actions"]["submitCode"];
 const allow = (time: Date): Action => ({ allowed: true, availableAt: time.toISOString() });
 const deny = (
   reason: NonNullable<Action["reason"]>,
@@ -28,10 +29,17 @@ const deny = (
 // A forecast is useful only inside the operation lifetime; later or unknown times are null.
 export const forecast = (expiresAt: Date, at: string | undefined) =>
   at !== undefined && Date.parse(at) < expiresAt.getTime() ? at : null;
+interface Forecast {
+  readonly allowed: boolean;
+  readonly availableAt: string | null;
+}
 // Allowed actions are available at the reader's server time, not the publication time.
-export const atServerTime = (snapshot: Snapshot, serverTime: string): Snapshot => {
-  const now = <A extends Action>(action: A): A =>
+export const availableNow =
+  (serverTime: string) =>
+  <A extends Forecast>(action: A): A =>
     action.allowed ? { ...action, availableAt: serverTime } : action;
+export const atServerTime = (snapshot: Snapshot, serverTime: string): Snapshot => {
+  const now = availableNow(serverTime);
   const { actions } = snapshot;
   return {
     ...snapshot,
@@ -40,10 +48,42 @@ export const atServerTime = (snapshot: Snapshot, serverTime: string): Snapshot =
       submitCode: now(actions.submitCode),
       close: now(actions.close),
       resend: now(actions.resend),
-      next: now(actions.next),
-      select: now(actions.select),
+      select: {
+        ...now(actions.select),
+        choices: actions.select.choices.map((choice) => now(choice)),
+      },
     },
   };
+};
+// A refusal's retry time comes from the requested choice: the matching choice available
+// soonest, or none when no listed choice matches.
+export const requestedForecast = (
+  actions: {
+    readonly resend: Forecast;
+    readonly select: {
+      readonly choices: ReadonlyArray<
+        Forecast & { readonly providerInstanceId: string; readonly channel: string }
+      >;
+    };
+  },
+  input: DeliveryInput,
+): Forecast => {
+  if (input.action === "resend") return actions.resend;
+  const { choice } = input;
+  const matching = actions.select.choices.filter((option) =>
+    choice.type === "channel"
+      ? option.channel === choice.channel
+      : option.providerInstanceId === choice.providerInstanceId,
+  );
+  return (
+    matching.find((option) => option.allowed) ??
+    matching
+      .filter((option) => option.availableAt !== null)
+      .toSorted((a, b) => (a.availableAt ?? "").localeCompare(b.availableAt ?? ""))[0] ?? {
+      allowed: false,
+      availableAt: null,
+    }
+  );
 };
 const activeAction = (operation: Operation, time: Date): Action =>
   operation.state === "active"
@@ -57,6 +97,11 @@ const sendAction = (operation: Operation, time: Date, retryAt: string | undefine
     ? active
     : deny(blocked.code, forecast(operation.expires_at, blocked.retryAt));
 };
+const describe = ({ provider }: ProviderAvailability) => ({
+  providerInstanceId: provider.providerInstanceId,
+  channel: provider.channel,
+  label: provider.label,
+});
 const deliveryActions = (
   operation: Operation,
   delivery: Attempt,
@@ -68,31 +113,23 @@ const deliveryActions = (
 ) => {
   const { options, stopped, time } = availability;
   const common = stopped ? deny("delivery_unavailable") : activeAction(operation, time);
+  const send = (option: ProviderAvailability | undefined) =>
+    !common.allowed
+      ? common
+      : option === undefined
+        ? deny("provider_unavailable")
+        : sendAction(operation, time, option.retryAt);
+  const select = (option: ProviderAvailability | undefined) =>
+    common.allowed && !operation.snapshot.manualSelectionEnabled
+      ? deny("manual_selection_disabled")
+      : send(option);
+  const target = common.allowed ? resendTarget(options, delivery) : undefined;
   const manual = options.filter((option) => option.provider.manualSelectionAllowed);
-  const choices = manual.map(({ provider }) => ({
-    providerInstanceId: provider.providerInstanceId,
-    channel: provider.channel,
-    label: provider.label,
-  }));
-  const current = options.find(
-    (option) => option.provider.providerInstanceId === delivery.provider_instance_id,
-  );
-  const next = nextProvider(options, delivery.route_position);
-  const selected = chooseAvailable(manual);
-  const action = (
-    option: ProviderAvailability | undefined,
-    missing: NonNullable<Action["reason"]>,
-  ) => (option === undefined ? deny(missing) : sendAction(operation, time, option.retryAt));
   return {
-    resend: common.allowed ? action(current, "provider_unavailable") : common,
-    next: common.allowed ? action(next, "no_next_provider") : common,
+    resend: { ...send(target), target: target === undefined ? null : describe(target) },
     select: {
-      ...(common.allowed
-        ? operation.snapshot.manualSelectionEnabled
-          ? action(selected, "provider_unavailable")
-          : deny("manual_selection_disabled")
-        : common),
-      choices,
+      ...select(chooseAvailable(manual)),
+      choices: manual.map((option) => ({ ...describe(option), ...select(option) })),
     },
   };
 };
@@ -144,7 +181,7 @@ export const buildSnapshot = (config: RuntimeConfiguration, operation: Operation
       actions: {
         ...actions,
         submitCode: operation.state === "prepared" ? allow(time) : deny("operation_unavailable"),
-        close: operation.state === "expired" ? deny("operation_unavailable") : allow(time),
+        close: allow(time),
       },
     } satisfies Snapshot;
   });
@@ -216,8 +253,7 @@ const preparedSnapshot = (operation: Operation, time: Date) => {
     actions: {
       submitCode: operation.state === "prepared" ? allow(time) : deny("operation_unavailable"),
       close: allow(time),
-      resend: unavailable,
-      next: unavailable,
+      resend: { ...unavailable, target: null },
       select: { ...unavailable, choices: [] },
     },
   } satisfies Snapshot;

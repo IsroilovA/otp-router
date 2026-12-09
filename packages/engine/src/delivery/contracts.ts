@@ -38,13 +38,27 @@ export const Action = Schema.Struct({
       "cooldown_active",
       "rate_limited",
       "manual_selection_disabled",
-      "no_next_provider",
       "provider_unavailable",
       "delivery_unavailable",
     ]),
   ),
   // Now when allowed; a known time before expiry when denied; otherwise null.
   availableAt: Schema.NullOr(Schema.String),
+});
+const DeliveryTarget = Schema.Struct({
+  providerInstanceId: Identifier,
+  channel: Identifier,
+  label: Schema.String,
+});
+// Delivery actions shared with managed challenges, which narrow the denial reasons.
+export const deliveryActions = <F extends Schema.Struct.Fields>(action: F) => ({
+  // The provider a resend would use now, or null when none can be targeted.
+  resend: Schema.Struct({ ...action, target: Schema.NullOr(DeliveryTarget) }),
+  select: Schema.Struct({
+    ...action,
+    // Each choice forecasts its own availability; the action summarizes the best choice.
+    choices: Schema.Array(Schema.Struct({ ...DeliveryTarget.fields, ...action })),
+  }),
 });
 export const Snapshot = Schema.Struct({
   projectId: Identifier,
@@ -80,18 +94,7 @@ export const Snapshot = Schema.Struct({
   actions: Schema.Struct({
     submitCode: Action,
     close: Action,
-    resend: Action,
-    next: Action,
-    select: Schema.Struct({
-      ...Action.fields,
-      choices: Schema.Array(
-        Schema.Struct({
-          providerInstanceId: Identifier,
-          channel: Identifier,
-          label: Schema.String,
-        }),
-      ),
-    }),
+    ...deliveryActions(Action.fields),
   }),
 });
 export type Snapshot = typeof Snapshot.Type;

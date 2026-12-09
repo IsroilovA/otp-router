@@ -23,7 +23,6 @@ export const Choice = Schema.Union([
 export type Choice = typeof Choice.Type;
 export const DeliveryInput = Schema.Union([
   Schema.Struct({ action: Schema.Literal("resend") }),
-  Schema.Struct({ action: Schema.Literal("next") }),
   Schema.Struct({ action: Schema.Literal("select"), choice: Choice }),
 ]);
 export type DeliveryInput = typeof DeliveryInput.Type;

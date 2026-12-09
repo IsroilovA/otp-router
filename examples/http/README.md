@@ -45,7 +45,7 @@ CHALLENGE_ID=$(node -p 'JSON.parse(process.argv[1]).challengeId' "$MANAGED_RESPO
 curl -fsS "$BASE/v1/projects/demo/challenges/$CHALLENGE_ID" -H "Authorization: Bearer $API_KEY"
 ```
 
-A resend queues another attempt with the original code and deadline. Request it when `actions.resend.allowed` is true, or reconsider a denial after a non-null `actions.resend.availableAt` passes; `null` means wait for a change event. A refused request returns the current snapshot in its error. [Action forecasts](../../docs/api.md#status-and-action-forecasts) do not refresh merely as time passes; the server revalidates every command. The local fake route has no next provider.
+A resend queues another attempt with the original code and deadline. Request it when `actions.resend.allowed` is true, or reconsider a denial after a non-null `actions.resend.availableAt` passes; `null` means wait for a change event. A refused request returns the current snapshot in its error. [Action forecasts](../../docs/api.md#status-and-action-forecasts) do not refresh merely as time passes; the server revalidates every command.
 
 ```sh
 MANAGED_SEND_KEY=$(new_key)
@@ -54,7 +54,7 @@ curl -fsS -X POST "$BASE/v1/projects/demo/challenges/$CHALLENGE_ID/deliveries" \
   -H "Idempotency-Key: $MANAGED_SEND_KEY" --data-binary '{"action":"resend"}'
 ```
 
-For a multi-provider route, the same deliveries endpoint accepts `{"action":"next"}`. When manual selection is enabled, use `{"action":"select","choice":{"type":"provider","providerInstanceId":"sms-main"}}` with an instance allowed by that policy. Each choice needs its own request key; wait for cooldown and check its action forecast. These choices also apply to external operations.
+On a multi-provider route, resend may move to the next provider after failed or uncertain delivery; `actions.resend.target` shows its choice. When manual selection is enabled, use `{"action":"select","choice":{"type":"provider","providerInstanceId":"sms-main"}}` with an instance allowed by that policy. Each choice needs its own request key; check that choice's forecast in `actions.select.choices`. These choices also apply to external operations.
 
 With a real provider and a code received by the authorized user, submit the code as a **string** to preserve leading zeros. The local fake provider cannot supply a real code for this step. A successful result must be consumed once by the calling backend; receiving or delivering a message is not verification.
 

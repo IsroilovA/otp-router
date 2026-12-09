@@ -15,7 +15,7 @@ export const AuthorizationRequest = Schema.Struct({
   integrationReference: Schema.optionalKey(IntegrationReference),
   providerInstanceId: Identifier,
   channel: Identifier,
-  reason: Schema.Literals(["initial", "fallback", "resend", "next", "select"]),
+  reason: Schema.Literals(["initial", "fallback", "resend", "select"]),
   dispatchDeadline: Timestamp,
 });
 export type AuthorizationRequest = typeof AuthorizationRequest.Type;

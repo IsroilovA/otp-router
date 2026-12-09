@@ -10,7 +10,11 @@ import { findChallenge } from "./store.js";
 // Apply only after project access and, for verification, the purpose/context binding pass.
 // Republishing first makes the embedded snapshot match the committed state behind the refusal.
 export const withChallengeSnapshot =
-  (config: RuntimeConfiguration, challengeId: string, action: keyof Snapshot["actions"]) =>
+  (
+    config: RuntimeConfiguration,
+    challengeId: string,
+    requested: (actions: Snapshot["actions"]) => { readonly availableAt: string | null },
+  ) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       Effect.catch((error) =>
@@ -24,7 +28,7 @@ export const withChallengeSnapshot =
             new DomainError<ErrorCode, Snapshot>({
               code: error.code,
               snapshot: current,
-              ...retryHint(current.actions[action], current.serverTime),
+              ...retryHint(requested(current.actions), current.serverTime),
             }),
           );
         }),

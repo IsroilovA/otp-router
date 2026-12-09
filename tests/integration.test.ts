@@ -1196,7 +1196,10 @@ describe("PostgreSQL integration", () => {
       key: operationKey,
       challengeId,
       requestId: randomUUID(),
-      input: { action: "resend" as const },
+      input: {
+        action: "select" as const,
+        choice: { type: "provider" as const, providerInstanceId: "fake-primary" },
+      },
     };
     expect(await harness.run(Effect.result(requestDelivery(config, request)))).toMatchObject({
       _tag: "Failure",
@@ -1764,10 +1767,32 @@ describe("PostgreSQL integration", () => {
         choice: { type: "provider" as const, providerInstanceId: "fake-primary" },
       },
     };
-    expect(await Effect.runPromise(Effect.result(harness.router.deliver(request)))).toMatchObject({
+    const refused = await Effect.runPromise(Effect.result(harness.router.deliver(request)));
+    // The restriction outlasts expiry, so the requested choice has no known retry time even
+    // though another choice is available now.
+    expect(refused).toMatchObject({
       _tag: "Failure",
-      failure: { code: "rate_limited", retryAt: "2099-01-01T00:00:00.000Z" },
+      failure: {
+        code: "rate_limited",
+        snapshot: {
+          actions: {
+            select: {
+              allowed: true,
+              choices: [
+                {
+                  providerInstanceId: "fake-primary",
+                  allowed: false,
+                  reason: "rate_limited",
+                  availableAt: null,
+                },
+                { providerInstanceId: "fake-secondary", allowed: true },
+              ],
+            },
+          },
+        },
+      },
     });
+    expect(refused).not.toHaveProperty(["failure", "retryAt"]);
 
     await harness.run(
       harness.pg`UPDATE otp_router.provider_restrictions SET retry_at = clock_timestamp() - interval '1 second' WHERE provider_instance_id = 'fake-primary'`,
@@ -1776,6 +1801,171 @@ describe("PostgreSQL integration", () => {
       harness.router.deliver({ ...request, requestId: randomUUID() }),
     );
     expect(selected).toMatchObject({ outcome: "delivery_queued", replayed: false });
+  });
+
+  it("lets resend choose between the next and current provider and forecast its target", async () => {
+    const harness = currentRuntime();
+    await updatePolicy({ fallback: "disabled" });
+    primary.outcome = "rejected";
+    const challengeId = challengeIdFrom(await create("resend-target"));
+    await dispatchNext();
+    const resendAction = async () =>
+      Schema.decodeUnknownSync(Snapshot)(
+        (await Effect.runPromise(harness.router.status("demo", challengeId, "backend"))).body,
+      ).actions;
+    const sendAgain = async (key: string) => {
+      await harness.run(
+        harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second' WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
+      );
+      await ageAdmission(harness);
+      return Effect.runPromise(
+        Effect.result(
+          harness.router.deliver({
+            principalId: "backend",
+            projectId: "demo",
+            key,
+            challengeId,
+            requestId: randomUUID(),
+            input: { action: "resend" },
+          }),
+        ),
+      );
+    };
+
+    // Failed evidence prefers the next provider; cooldown denies every choice until one time.
+    const cooling = await resendAction();
+    expect(cooling.resend).toMatchObject({
+      allowed: false,
+      reason: "cooldown_active",
+      target: { providerInstanceId: "fake-secondary", channel: "sms" },
+    });
+    expect(cooling.resend.availableAt).not.toBeNull();
+    expect(cooling.select.choices).toEqual([
+      expect.objectContaining({
+        providerInstanceId: "fake-primary",
+        allowed: false,
+        reason: "cooldown_active",
+        availableAt: cooling.resend.availableAt,
+      }),
+      expect.objectContaining({
+        providerInstanceId: "fake-secondary",
+        allowed: false,
+        reason: "cooldown_active",
+        availableAt: cooling.resend.availableAt,
+      }),
+    ]);
+    // A restricted next provider leaves the current provider as the sooner target. Restrictions
+    // publish no event, so read the forecast a refusal republishes.
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-secondary',${soon})`,
+    );
+    expect(
+      await Effect.runPromise(
+        Effect.result(
+          harness.router.deliver({
+            principalId: "backend",
+            projectId: "demo",
+            key: "resend-during-cooldown",
+            challengeId,
+            requestId: randomUUID(),
+            input: { action: "resend" },
+          }),
+        ),
+      ),
+    ).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        code: "cooldown_active",
+        snapshot: { actions: { resend: { target: { providerInstanceId: "fake-primary" } } } },
+      },
+    });
+    primary.outcome = "accepted";
+    expect(await sendAgain("resend-to-current")).toMatchObject({ _tag: "Success" });
+    await dispatchNext();
+    expect(primary.sends).toHaveLength(2);
+    expect(secondary.sends).toHaveLength(0);
+
+    // Accepted evidence prefers the current provider; when neither target can send now, the
+    // refusal reports the one available sooner.
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-primary','2099-01-01T00:00:00Z')`,
+    );
+    expect(await sendAgain("resend-blocked")).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        code: "rate_limited",
+        retryAt: soon,
+        snapshot: {
+          actions: {
+            resend: {
+              allowed: false,
+              reason: "rate_limited",
+              availableAt: soon,
+              target: { providerInstanceId: "fake-secondary" },
+            },
+          },
+        },
+      },
+    });
+    expect(
+      await query(
+        Schema.Struct({ provider_instance_id: Schema.String, reason: Schema.String }),
+        "SELECT r.provider_instance_id, reason FROM otp_router.delivery_attempts a JOIN otp_router.operation_route_steps r ON (r.operation_id,r.position) = (a.operation_id,a.route_position) ORDER BY a.created_at",
+      ),
+    ).toEqual([
+      { provider_instance_id: "fake-primary", reason: "initial" },
+      { provider_instance_id: "fake-primary", reason: "resend" },
+    ]);
+  });
+
+  it("derives a channel selection retry time from its earliest matching provider", async () => {
+    const harness = currentRuntime();
+    const providerInstanceIds = ["fake-primary", "fake-secondary", "fake-tertiary"];
+    await updatePolicy({ providerInstanceIds, manualProviderIds: providerInstanceIds });
+    const challengeId = challengeIdFrom(await create("channel-retry"));
+    await dispatchNext();
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const later = new Date(Date.now() + 120_000).toISOString();
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-secondary',${later}),('fake-tertiary',${soon})`,
+    );
+    await harness.run(
+      harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second' WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
+    );
+    await ageAdmission(harness);
+    const refused = await Effect.runPromise(
+      Effect.result(
+        harness.router.deliver({
+          principalId: "backend",
+          projectId: "demo",
+          key: "select-restricted-channel",
+          challengeId,
+          requestId: randomUUID(),
+          input: { action: "select", choice: { type: "channel", channel: "sms" } },
+        }),
+      ),
+    );
+    // The primary choice keeps the aggregate select action available, but not this channel.
+    expect(refused).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        code: "rate_limited",
+        retryAt: soon,
+        snapshot: {
+          actions: {
+            select: {
+              allowed: true,
+              choices: [
+                { providerInstanceId: "fake-primary", allowed: true },
+                { providerInstanceId: "fake-secondary", allowed: false, availableAt: later },
+                { providerInstanceId: "fake-tertiary", allowed: false, availableAt: soon },
+              ],
+            },
+          },
+        },
+      },
+    });
   });
 
   it("falls through after a definitive provider configuration rejection", async () => {
@@ -1897,7 +2087,6 @@ describe("PostgreSQL integration", () => {
       actions: {
         verify: { allowed: true },
         resend: { allowed: false, reason: "delivery_unavailable" },
-        next: { allowed: false, reason: "delivery_unavailable" },
         select: { allowed: false, reason: "delivery_unavailable" },
       },
     });
@@ -1938,7 +2127,6 @@ describe("PostgreSQL integration", () => {
 
     for (const [operationKey, input] of [
       ["invalid-recipient-resend", { action: "resend" }],
-      ["invalid-recipient-next", { action: "next" }],
       [
         "invalid-recipient-select",
         {
@@ -1994,10 +2182,13 @@ describe("PostgreSQL integration", () => {
       harness.router.deliver({
         principalId: "backend",
         projectId: "demo",
-        key: "next-while-old-in-flight",
+        key: "select-while-old-in-flight",
         challengeId,
         requestId: randomUUID(),
-        input: { action: "next" },
+        input: {
+          action: "select",
+          choice: { type: "provider", providerInstanceId: "fake-secondary" },
+        },
       }),
     );
     if (!("attemptId" in next.body)) throw new Error("Expected a delivery result");
@@ -2038,14 +2229,13 @@ describe("PostgreSQL integration", () => {
       ),
     ).toEqual([
       { reason: "initial", state: "failed", diagnostic_code: "integration_fake_invalid_recipient" },
-      { reason: "next", state: "suppressed", diagnostic_code: null },
+      { reason: "select", state: "suppressed", diagnostic_code: null },
     ]);
     const status = await Effect.runPromise(harness.router.status("demo", challengeId, "backend"));
     expect(status.body).toMatchObject({
       state: "failed",
       actions: {
         resend: { allowed: false, reason: "delivery_unavailable" },
-        next: { allowed: false, reason: "delivery_unavailable" },
         select: { allowed: false, reason: "delivery_unavailable" },
         verify: { allowed: true },
       },
@@ -2376,7 +2566,7 @@ describe("PostgreSQL integration", () => {
     expect(await count("callback_inbox")).toBe(1);
   });
 
-  it("does not let a stale failure callback advance past a newer next action", async () => {
+  it("does not let a stale failure callback advance past a newer explicit action", async () => {
     const created = await create();
     const challengeId = challengeIdFrom(created);
     const initialDeliveryId = await deliveryFromCreated(created);
@@ -2389,10 +2579,13 @@ describe("PostgreSQL integration", () => {
       currentRuntime().router.deliver({
         principalId: "backend",
         projectId: "demo",
-        key: "next-before-stale-failure",
+        key: "select-before-stale-failure",
         challengeId,
         requestId: randomUUID(),
-        input: { action: "next" },
+        input: {
+          action: "select",
+          choice: { type: "provider", providerInstanceId: "fake-secondary" },
+        },
       }),
     );
     await currentRuntime().run(
@@ -2415,7 +2608,7 @@ describe("PostgreSQL integration", () => {
       ),
     ).toEqual([
       { provider_instance_id: "fake-primary", reason: "initial", state: "failed" },
-      { provider_instance_id: "fake-secondary", reason: "next", state: "pending" },
+      { provider_instance_id: "fake-secondary", reason: "select", state: "pending" },
     ]);
   });
 
@@ -2995,7 +3188,13 @@ it.each([
     delivered: tertiary,
     sends: 2,
   },
-  { phase: "next", blockedId: "fake-secondary", blocked: secondary, delivered: tertiary, sends: 2 },
+  {
+    phase: "resend",
+    blockedId: "fake-secondary",
+    blocked: secondary,
+    delivered: tertiary,
+    sends: 2,
+  },
 ])(
   "skips a provider-specific quota exhausted before $phase",
   async ({ phase, blockedId, blocked, delivered, sends }) => {
@@ -3012,8 +3211,10 @@ it.each([
     const challengeId = challengeIdFrom(created);
     if (phase !== "creation") await exhaust();
     if (phase === "fallback") primary.outcome = "rejected";
+    // Uncertain evidence makes resend prefer the next provider after the current one.
+    if (phase === "resend") primary.outcome = "unknown";
     await dispatchNext(config);
-    if (phase === "next") {
+    if (phase === "resend") {
       await harness.run(
         harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
       );
@@ -3022,10 +3223,10 @@ it.each([
         requestDelivery(config, {
           principalId: "backend",
           projectId: "demo",
-          key: "skip-capped-next",
+          key: "skip-capped-resend",
           challengeId,
           requestId: randomUUID(),
-          input: { action: "next" },
+          input: { action: "resend" },
         }),
       );
     }
@@ -3054,7 +3255,7 @@ it("retains the published forecast while revalidating changed shared restriction
   );
   const retryAt = new Date(Date.now() + 45_000);
   await harness.run(
-    harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-primary',${retryAt})`,
+    harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-primary',${retryAt}),('fake-secondary',${retryAt})`,
   );
   const status = await Effect.runPromise(harness.router.status("demo", challengeId, "backend"));
   expect(status.body).toMatchObject({

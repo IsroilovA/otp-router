@@ -138,6 +138,6 @@ export const verifyChallenge = (
           active,
           time,
         });
-      }).pipe(withChallengeSnapshot(config, initial.id, "verify"));
+      }).pipe(withChallengeSnapshot(config, initial.id, (actions) => actions.verify));
     }),
   );
