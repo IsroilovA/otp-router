@@ -22,12 +22,10 @@ const metadata = {
 } as const;
 
 const send = (config: TextConfiguration, input: ProviderSendInput): Effect.Effect<SendAccepted> =>
-  Effect.sync(() => {
-    void `${config.prefix}${input.code}`;
-    return {
-      providerRequestId: `text:${input.attemptId}`,
-    };
-  });
+  // A real adapter sends this message to its provider; the sink records only its length.
+  Effect.annotateCurrentSpan("example.message_length", `${config.prefix}${input.code}`.length).pipe(
+    Effect.as({ providerRequestId: `text:${input.attemptId}` }),
+  );
 
 export const TextProvider = defineProvider({
   ...metadata,

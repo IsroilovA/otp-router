@@ -134,7 +134,7 @@ export const startPostgres = async (): Promise<PostgresFixture> => {
       "POSTGRES_PASSWORD=integration-secret",
       "--env",
       "POSTGRES_DB=otp_router_test",
-      "postgres:18.6",
+      "postgres:19.0",
     ]);
     await waitUntilReady(containerName);
     const port = await mappedPort(containerName);

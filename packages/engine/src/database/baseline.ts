@@ -3,7 +3,7 @@ import { Data, Effect, Layer, Schema } from "effect";
 import { single } from "./query.js";
 import { createSchema } from "./schema.js";
 
-const baseline = "runtime-model-v4";
+const baseline = "runtime-model-v5";
 
 export class SchemaCompatibilityError extends Data.TaggedError("SchemaCompatibilityError")<{}> {}
 
@@ -14,11 +14,18 @@ export const initializeBaseline = Effect.gen(function* () {
       yield* sql`SET LOCAL lock_timeout = '60000ms'`;
       yield* sql`SET LOCAL statement_timeout = '120000ms'`;
       yield* sql`SELECT pg_advisory_xact_lock(715736294138)`;
+      // The baseline uses PostgreSQL 19 statements such as INSERT ... ON CONFLICT DO SELECT.
       const installed = yield* single(
-        Schema.Struct({ namespace_present: Schema.Boolean, identity_present: Schema.Boolean }),
-        sql`SELECT to_regnamespace('otp_router') IS NOT NULL AS namespace_present,
+        Schema.Struct({
+          supported_server: Schema.Boolean,
+          namespace_present: Schema.Boolean,
+          identity_present: Schema.Boolean,
+        }),
+        sql`SELECT current_setting('server_version_num')::integer >= 190000 AS supported_server,
+          to_regnamespace('otp_router') IS NOT NULL AS namespace_present,
           to_regclass('otp_router.schema_identity') IS NOT NULL AS identity_present`,
       );
+      if (!installed.supported_server) return yield* Effect.fail(new SchemaCompatibilityError());
       if (!installed.namespace_present) {
         yield* createSchema;
         yield* sql`CREATE TABLE otp_router.schema_identity (singleton boolean PRIMARY KEY CHECK (singleton), baseline text NOT NULL)`;

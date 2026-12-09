@@ -1,6 +1,6 @@
 # Deployment and recovery
 
-Use a dedicated PostgreSQL database and compatible configuration across all roles. Run at least one worker or combined process; an API-only deployment can accept work without delivering it. Pin the image and configuration together, and keep secrets outside image layers.
+Use a dedicated PostgreSQL 19 or newer database and compatible configuration across all roles. Run at least one worker or combined process; an API-only deployment can accept work without delivering it. Pin the image and configuration together, and keep secrets outside image layers.
 
 The [deployment Compose example](../examples/deployment/compose.yaml) runs a combined router with PostgreSQL. Supply these absolute paths:
 
@@ -82,6 +82,7 @@ Replay restores the notification attempt budget and requeues the original event,
 ## Troubleshooting
 
 Run `docker compose ps` and `docker compose logs --tail=100 router` with the same Compose file, environment, and project used for deployment. Use `--check-config` to validate settings; use `--check-schema` only when database changes are intended.
+
 - Identity mismatch: restore the correct deployment configuration or use a separate database; never bypass the check by deleting needed data.
 - Capability mismatch: compare executable contracts across roles and follow the [deployment replacement procedure](#configuration-changes).
 - Missing retained keys: restore their original IDs and bytes.

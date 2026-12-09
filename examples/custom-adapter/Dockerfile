@@ -1,12 +1,11 @@
 # Build from the workspace root: docker build -f examples/custom-adapter/Dockerfile .
-FROM node:26.12.1-trixie-slim
+FROM node:26.14.0-trixie-slim
 WORKDIR /app
-RUN npm install --global pnpm@12.15.0
+RUN npm install --global pnpm@12.28.0
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/engine/package.json ./packages/engine/package.json
 COPY apps/server/package.json ./apps/server/package.json
 COPY examples/custom-adapter/package.json ./examples/custom-adapter/package.json
-COPY patches ./patches
 RUN pnpm install --filter 'otp-router-custom-adapter-example...' --frozen-lockfile
 COPY tsconfig.base.json ./
 COPY packages/engine ./packages/engine

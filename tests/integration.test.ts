@@ -1352,10 +1352,12 @@ describe("PostgreSQL integration", () => {
       const job = await fetchJob();
       const exit = await harness.run(dispatch(config, job.data).pipe(Effect.exit));
       if (Exit.isSuccess(exit)) throw new Error("Expected the provider cause to propagate");
-      expect(Cause.findErrorOption(exit.cause)).toMatchObject({
-        _tag: "Some",
-        value: { _tag: "ProviderRejected", reason: "recipient_unavailable" },
-      });
+      // A finalizer defect supersedes the typed failure; an interruption is combined with it.
+      expect(Cause.findErrorOption(exit.cause)).toMatchObject(
+        failureKind === "defect"
+          ? { _tag: "None" }
+          : { _tag: "Some", value: { _tag: "ProviderRejected", reason: "recipient_unavailable" } },
+      );
       expect(
         failureKind === "defect" ? Cause.hasDies(exit.cause) : Cause.hasInterrupts(exit.cause),
       ).toBe(true);
