@@ -73,6 +73,22 @@ Challenge and operation refusals after access checks, such as `cooldown_active` 
 
 The default deadline is 30 seconds for each attempt's complete request/response. Set `timeoutMs` on the client or per request in positive integer milliseconds. Pass an `AbortSignal` to cancel; it bounds every attempt and backoff, and an already-aborted signal prevents the request. Cancellation does not undo server work. Base URLs may include a reverse-proxy path prefix; redirects are rejected. Supply `fetch` to use a custom transport.
 
+For unit tests that stub the client or `fetch`, `@otp-router/client/testing` builds realistic DTOs: `challengeSnapshot()`, `deliverySnapshot()`, `verificationReceipt()`, `apiError(code)`, and `project()` (with its ETag). Each merges partial overrides into its defaults and throws if the result violates the wire contract; error codes that always embed a subject get a default snapshot, and `challenge` or `operation` overrides embed one for other refusals. `toResponse(body, options)` turns a fixture into a `Response` with the router's status for an error code, `Retry-After` from `retryAt`, and optional `etag` and `replayed` headers:
+
+```ts
+import { apiError, challengeSnapshot, toResponse } from "@otp-router/client/testing";
+
+const challenge = challengeSnapshot({ state: "verified" });
+const stubbed = createClient({
+  baseUrl: "https://router.example",
+  projectId: "demo",
+  bearerToken: "test",
+  fetch: async () => toResponse(challenge),
+});
+const locked = apiError("incorrect_code", { challenge: { state: "failed", reason: "locked" } });
+const refusal = toResponse(locked); // 422 with the embedded snapshot
+```
+
 See the [client integration guide](https://github.com/IsroilovA/otp-router/blob/main/docs/client.md), [HTTP contract](https://github.com/IsroilovA/otp-router/blob/main/docs/api.md), and [history contract](https://github.com/IsroilovA/otp-router/blob/main/docs/history.md).
 
 For administration, construct `createAdminClient({ baseUrl, bearerToken: administratorToken })`. Project creation requires `idempotencyKey`; subsequent settings, lifecycle, and grant changes also require `etag`, taken from a project read or mutation response. Retry lost responses with the same payload, key, and ETag. Administrator and backend credentials are separate. See the [runnable administration example](https://github.com/IsroilovA/otp-router/blob/main/examples/admin/run.ts).
