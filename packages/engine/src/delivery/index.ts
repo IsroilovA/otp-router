@@ -4,6 +4,7 @@ export {
   CreateInput,
   SubmitInput,
   Snapshot,
+  type Refusal,
   DeliveryEvent,
   OperationResult,
   PrepareRequest,
@@ -13,7 +14,7 @@ export {
   CloseRequest,
 } from "./contracts.js";
 export { DeliveryInput, Choice } from "./input.js";
-export { DomainError, ErrorCode } from "../errors.js";
+export { DomainError, ErrorCode, SubjectRefusalCode } from "../errors.js";
 
 export {
   SendAuthorizer,

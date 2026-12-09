@@ -8,11 +8,13 @@ import { type ChallengeEvent, Snapshot } from "./contracts.js";
 import { canonical } from "../crypto.js";
 import { flushChanges } from "../delivery/publication.js";
 import type { Snapshot as DeliverySnapshot } from "../delivery/contracts.js";
-import { buildSnapshot } from "./snapshot.js";
+import { atServerTime, buildSnapshot } from "./snapshot.js";
 import type { Challenge } from "./records.js";
 
-const comparable = ({ revision: _revision, serverTime: _time, ...value }: Snapshot) =>
-  canonical(value);
+const comparable = (snapshot: Snapshot) => {
+  const { revision: _revision, ...value } = atServerTime(snapshot, "");
+  return canonical(value);
+};
 export const publish = (
   config: RuntimeConfiguration,
   challenge: Challenge,
@@ -45,5 +47,5 @@ export const snapshot = (config: RuntimeConfiguration, challenge: Challenge, tim
     );
     if (current.public_snapshot === null)
       return yield* Effect.die(new Error("Challenge snapshot missing after publication"));
-    return { ...current.public_snapshot, serverTime: time.toISOString() };
+    return atServerTime(current.public_snapshot, time.toISOString());
   });

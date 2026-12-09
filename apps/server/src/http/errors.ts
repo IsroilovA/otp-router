@@ -1,11 +1,8 @@
 import { Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
-import {
-  statusForError,
-  type ErrorCode,
-  type ErrorBody as ErrorBodySchema,
-  type ResponseBody as ResponseBodySchema,
-} from "./responses.js";
+import type { Snapshot } from "@otp-router/engine/challenges";
+import type { Snapshot as DeliverySnapshot } from "@otp-router/engine/delivery";
+import { statusForError, type ErrorCode } from "./responses.js";
 
 export const errorMessages = {
   project_not_found: "The project was not found.",
@@ -40,25 +37,9 @@ export const errorMessages = {
   temporarily_unavailable: "The service is temporarily unavailable.",
 } satisfies Record<ErrorCode, string>;
 
-type ErrorBody = typeof ErrorBodySchema.Type;
-type ResponseBody = typeof ResponseBodySchema.Type;
-
-const makeErrorBody = (code: ErrorCode, requestId: string, retryAt?: string): ErrorBody => ({
-  error:
-    code === "incorrect_code"
-      ? {
-          code,
-          message: errorMessages[code],
-          requestId,
-          ...(retryAt === undefined ? {} : { retryAt }),
-        }
-      : {
-          code,
-          message: errorMessages[code],
-          requestId,
-          ...(retryAt === undefined ? {} : { retryAt }),
-        },
-});
+export type ErrorSubject =
+  | { readonly challenge: Snapshot }
+  | { readonly operation: DeliverySnapshot };
 
 const retryAfter = (retryAt: string): string | undefined => {
   const timestamp = Date.parse(retryAt);
@@ -66,21 +47,32 @@ const retryAfter = (retryAt: string): string | undefined => {
   return String(Math.max(0, Math.ceil((timestamp - Date.now()) / 1000)));
 };
 
-export const responseHeaders = (replayed: boolean, body: ResponseBody): Record<string, string> => {
+export const responseHeaders = (replayed: boolean, retryAt?: string): Record<string, string> => {
   const headers: Record<string, string> = { "cache-control": "no-store" };
   if (replayed) headers["idempotency-replayed"] = "true";
-  if ("error" in body && body.error.retryAt !== undefined) {
-    const value = retryAfter(body.error.retryAt);
-    if (value !== undefined) headers["retry-after"] = value;
-  }
+  const delay = retryAt === undefined ? undefined : retryAfter(retryAt);
+  if (delay !== undefined) headers["retry-after"] = delay;
   return headers;
 };
-export const errorResponse = (code: ErrorCode, requestId: string, retryAt?: string) => {
-  const body = makeErrorBody(code, requestId, retryAt);
-  return Effect.succeed(
-    HttpServerResponse.jsonUnsafe(body, {
-      status: statusForError(code),
-      headers: responseHeaders(false, body),
-    }),
+export const errorResponse = (
+  code: ErrorCode,
+  requestId: string,
+  detail: {
+    readonly retryAt?: string | undefined;
+    readonly subject?: ErrorSubject | undefined;
+  } = {},
+) =>
+  Effect.succeed(
+    HttpServerResponse.jsonUnsafe(
+      {
+        error: {
+          code,
+          message: errorMessages[code],
+          requestId,
+          ...(detail.retryAt === undefined ? {} : { retryAt: detail.retryAt }),
+          ...detail.subject,
+        },
+      },
+      { status: statusForError(code), headers: responseHeaders(false, detail.retryAt) },
+    ),
   );
-};

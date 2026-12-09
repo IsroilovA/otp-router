@@ -11,7 +11,6 @@ import {
   TemporarilyUnavailableError,
   ConflictError,
   NotFoundError,
-  UnavailableChallengeError,
   RequestTooLargeError,
   UnprocessableError,
   RateLimitError,
@@ -58,7 +57,6 @@ export const commonErrors = [
 ];
 export const conflict = ConflictError.pipe(HttpApiSchema.status(409));
 export const notFound = NotFoundError.pipe(HttpApiSchema.status(404));
-export const unavailable = UnavailableChallengeError.pipe(HttpApiSchema.status(410));
 export const tooLarge = RequestTooLargeError.pipe(HttpApiSchema.status(413));
 export const unprocessable = UnprocessableError.pipe(HttpApiSchema.status(422));
 export const rateLimit = RateLimitError.pipe(HttpApiSchema.status(429));

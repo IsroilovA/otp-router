@@ -1,7 +1,7 @@
 import { Effect, type Schema, type Cause } from "effect";
 import type { SqlError } from "effect/sql";
 import type { QueueOperationError } from "../queue/contracts.js";
-import { DomainError } from "../errors.js";
+import { DomainError, type ErrorCode } from "../errors.js";
 import { logEvent, type ApplicationOperation, type FailureCategory } from "./log.js";
 import { count } from "./metrics.js";
 export type InfrastructureError =
@@ -25,7 +25,7 @@ const sqlFailureCategories = {
 } satisfies Record<SqlError.SqlErrorReason["_tag"], FailureCategory>;
 
 export const failureCategory = (
-  error: DomainError | InfrastructureError,
+  error: DomainError<ErrorCode, unknown> | InfrastructureError,
 ): FailureCategory | undefined => {
   switch (error._tag) {
     case "DomainError":
@@ -41,9 +41,16 @@ export const failureCategory = (
   }
 };
 
+const isDomainError = <E extends DomainError<ErrorCode, unknown>>(
+  error: E | InfrastructureError,
+): error is E => error._tag === "DomainError";
 // Observe expected failures before normalizing infrastructure details for callers.
 // tapError/mapError leave defects and interruption in their original Cause channels.
-export const observeOperation = <A extends { readonly outcome: string }, E extends DomainError, R>(
+export const observeOperation = <
+  A extends { readonly outcome: string },
+  E extends DomainError<ErrorCode, unknown>,
+  R,
+>(
   operation: ApplicationOperation,
   effect: Effect.Effect<A, E | InfrastructureError, R>,
   requestId?: string,
@@ -77,6 +84,6 @@ export const observeOperation = <A extends { readonly outcome: string }, E exten
       );
     }),
     Effect.mapError((error) =>
-      error instanceof DomainError ? error : new DomainError({ code: "temporarily_unavailable" }),
+      isDomainError(error) ? error : new DomainError({ code: "temporarily_unavailable" }),
     ),
   );

@@ -4,7 +4,7 @@
 
 Preparation, admission usage, public events, and the replay result either commit together or leave no operation. Code attachment and initial delivery work are atomic. One-step creation rolls back entirely if attachment fails; managed creation also includes the verifier.
 
-Verification, lockout, cancellation, and expiry close delivery and erase secrets atomically. Expected rejections after logical expiry must preserve that expiry; infrastructure failures, defects, and interruption must not leave partial transitions.
+Verification, lockout, cancellation, and expiry close delivery and erase secrets atomically. Expected rejections commit logical expiry and any forecast change published for the snapshot they embed; infrastructure failures, defects, and interruption must not leave partial transitions.
 
 Before invoking a provider, durably establish eligibility, any required [send authorization](authorization.md), and quota reservation. Reconcile the outcome separately. A lost commit acknowledgement or abandoned dispatch never authorizes another invocation. Reservations survive failed or uncertain dispatched sends.
 

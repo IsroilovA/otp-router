@@ -29,11 +29,16 @@ const snapshot: Snapshot = {
   expiresAt: "2026-09-20T10:05:00.000Z",
   serverTime: "2026-09-20T10:00:00.000Z",
   actions: {
-    verify: { allowed: true },
+    verify: { allowed: true, availableAt: "2026-09-20T10:00:00.000Z" },
     resend: { allowed: false, reason: "cooldown_active", availableAt: "2026-09-20T10:00:30.000Z" },
-    next: { allowed: false, reason: "no_next_provider" },
-    select: { allowed: false, reason: "manual_selection_disabled", choices: [] },
-    cancel: { allowed: true },
+    next: { allowed: false, reason: "no_next_provider", availableAt: null },
+    select: {
+      allowed: false,
+      reason: "manual_selection_disabled",
+      availableAt: null,
+      choices: [],
+    },
+    cancel: { allowed: true, availableAt: "2026-09-20T10:00:00.000Z" },
   },
 };
 
@@ -45,6 +50,7 @@ describe("HTTP transport", () => {
   const cancelRequests: Array<ChallengeMutation<Record<string, never>>> = [];
   const callbackBodies: Array<Uint8Array> = [];
   let createMode: "success" | "replay" | "rate-limited" | "defect" = "success";
+  let deliveryRefusal: Snapshot | undefined;
   let callbackAvailable = true;
 
   const router = Router.of({
@@ -86,6 +92,16 @@ describe("HTTP transport", () => {
     },
     deliver: (request) => {
       deliveryRequests.push(request);
+      if (deliveryRefusal !== undefined) {
+        const retryAt = deliveryRefusal.actions.resend.availableAt ?? undefined;
+        return Effect.fail(
+          new DomainError({
+            code: "cooldown_active",
+            snapshot: deliveryRefusal,
+            ...(retryAt === undefined ? {} : { retryAt }),
+          }),
+        );
+      }
       return Effect.succeed({
         outcome: "delivery_queued",
         body: { attemptId: "delivery_2", challenge: snapshot },
@@ -351,6 +367,33 @@ describe("HTTP transport", () => {
     expect(Number(limited.headers.get("retry-after"))).toBeLessThanOrEqual(120);
     const body = Schema.decodeUnknownSync(ErrorBody)(await limited.json());
     expect(body.error.code).toBe("rate_limited");
+    const availableAt = new Date(Date.now() + 30_000).toISOString();
+    deliveryRefusal = {
+      ...snapshot,
+      actions: {
+        ...snapshot.actions,
+        resend: { allowed: false, reason: "cooldown_active", availableAt },
+      },
+    };
+    const refused = await server.handler(
+      new Request("http://router.test/v1/projects/demo/challenges/challenge_1/deliveries", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${API_KEY}`,
+          "content-type": "application/json",
+          "idempotency-key": "operation_3",
+        },
+        body: JSON.stringify({ action: "resend" }),
+      }),
+    );
+    deliveryRefusal = undefined;
+    expect(refused.status).toBe(429);
+    expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
+    expect(Schema.decodeUnknownSync(ErrorBody)(await refused.json()).error).toMatchObject({
+      code: "cooldown_active",
+      retryAt: availableAt,
+      challenge: { challengeId: "challenge_1", actions: { resend: { availableAt } } },
+    });
     createMode = "defect";
     const failed = await server.handler(createRequest(validCreate));
     const failureText = await failed.text();

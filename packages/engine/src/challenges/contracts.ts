@@ -1,4 +1,4 @@
-import type { DomainError } from "../errors.js";
+import type { DomainError, ErrorCode } from "../errors.js";
 import {
   Identifier,
   Opaque,
@@ -41,7 +41,8 @@ export const DeniedReason = Schema.Literals([
 export const Action = Schema.Struct({
   allowed: Schema.Boolean,
   reason: Schema.optionalKey(DeniedReason),
-  availableAt: Schema.optionalKey(Schema.String),
+  // Now when allowed; a known time before expiry when denied; otherwise null.
+  availableAt: Schema.NullOr(Schema.String),
 });
 export const Snapshot = Schema.Struct({
   projectId: Identifier,
@@ -87,6 +88,7 @@ export const Snapshot = Schema.Struct({
   }),
 });
 export type Snapshot = typeof Snapshot.Type;
+export type Refusal = DomainError<ErrorCode, Snapshot>;
 export const ChallengeEvent = Schema.Struct({
   projectId: Identifier,
   sequence: Schema.String,
@@ -110,7 +112,8 @@ export const IncorrectCodeResult = Schema.Struct({
   error: Schema.Struct({
     code: Schema.Literal("incorrect_code"),
     requestId: Schema.String,
-    reason: Schema.optionalKey(Schema.Literal("locked")),
+    retryAt: Schema.optionalKey(Schema.String),
+    challenge: Snapshot,
   }),
 });
 export const ResultBody = Schema.Union([
@@ -191,12 +194,12 @@ export class Router extends Context.Service<
     ) => Effect.Effect<StatusResult, DomainError>;
     readonly verify: (
       request: ChallengeMutation<VerifyInput>,
-    ) => Effect.Effect<VerifyResult, DomainError>;
+    ) => Effect.Effect<VerifyResult, Refusal>;
     readonly deliver: (
       request: ChallengeMutation<DeliveryInput>,
-    ) => Effect.Effect<SendResult, DomainError>;
+    ) => Effect.Effect<SendResult, Refusal>;
     readonly cancel: (
       request: ChallengeMutation<Record<string, never>>,
-    ) => Effect.Effect<StatusResult, DomainError>;
+    ) => Effect.Effect<StatusResult, Refusal>;
   }
 >()("otp-router/Router") {}

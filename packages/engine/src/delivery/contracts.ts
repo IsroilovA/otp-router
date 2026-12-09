@@ -9,7 +9,7 @@ import {
   DeliveryInput,
   IntegrationReference,
 } from "./input.js";
-import type { DomainError } from "../errors.js";
+import type { DomainError, ErrorCode } from "../errors.js";
 export const PrepareInput = Schema.Struct({
   recipient: Schema.Struct({
     type: Schema.Literal("phone"),
@@ -43,7 +43,8 @@ export const Action = Schema.Struct({
       "delivery_unavailable",
     ]),
   ),
-  availableAt: Schema.optionalKey(Schema.String),
+  // Now when allowed; a known time before expiry when denied; otherwise null.
+  availableAt: Schema.NullOr(Schema.String),
 });
 export const Snapshot = Schema.Struct({
   projectId: Identifier,
@@ -103,6 +104,7 @@ export const DeliveryEvent = Schema.Struct({
   delivery: Snapshot,
 });
 export type DeliveryEvent = typeof DeliveryEvent.Type;
+export type Refusal = DomainError<ErrorCode, Snapshot>;
 export const OperationResult = Schema.Struct({
   outcome: Schema.Literals(["prepared", "created", "completed", "delivery_queued"]),
   body: Snapshot,
@@ -135,7 +137,7 @@ export class Delivery extends Context.Service<
     ) => Effect.Effect<OperationResult, DomainError>;
     readonly submitCode: (
       request: typeof SubmitRequest.Type,
-    ) => Effect.Effect<OperationResult, DomainError>;
+    ) => Effect.Effect<OperationResult, Refusal>;
     readonly status: (
       projectId: string,
       id: string,
@@ -143,9 +145,7 @@ export class Delivery extends Context.Service<
     ) => Effect.Effect<OperationResult, DomainError>;
     readonly deliver: (
       request: typeof DeliverRequest.Type,
-    ) => Effect.Effect<OperationResult, DomainError>;
-    readonly close: (
-      request: typeof CloseRequest.Type,
-    ) => Effect.Effect<OperationResult, DomainError>;
+    ) => Effect.Effect<OperationResult, Refusal>;
+    readonly close: (request: typeof CloseRequest.Type) => Effect.Effect<OperationResult, Refusal>;
   }
 >()("otp-router/Delivery") {}

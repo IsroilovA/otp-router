@@ -6,6 +6,7 @@ import { Schema } from "effect";
 import {
   ErrorCode as DomainErrorCode,
   Snapshot,
+  SubjectRefusalCode,
   VerificationResult,
   DeliveryResult,
   type OperationResult,
@@ -22,18 +23,27 @@ const ErrorFields = {
   requestId: Schema.String,
   retryAt: Schema.optionalKey(Schema.String),
 };
-const PlainErrorDetail = Schema.Struct({
-  ...ErrorFields,
-  code: Schema.Literals(ErrorCode.literals.filter((code) => code !== "incorrect_code")),
-});
-const IncorrectCodeDetail = Schema.Struct({
-  ...ErrorFields,
-  code: Schema.Literal("incorrect_code"),
-  reason: Schema.optionalKey(Schema.Literal("locked")),
-});
-const errorEnvelope = <
-  Codes extends Schema.Top & { readonly Type: Exclude<ErrorCode, "incorrect_code"> },
->(
+// These codes are raised only after the subject is resolved, so they always embed it.
+const SubjectOnlyCode = Schema.Literals([
+  "incorrect_code",
+  "challenge_unavailable",
+  "challenge_state_conflict",
+  "operation_unavailable",
+  "operation_state_conflict",
+]);
+const isPlain = (code: ErrorCode): code is Exclude<ErrorCode, typeof SubjectOnlyCode.Type> =>
+  !Schema.is(SubjectOnlyCode)(code);
+const PlainCode = Schema.Literals(ErrorCode.literals.filter(isPlain));
+const PlainErrorDetail = Schema.Struct({ ...ErrorFields, code: PlainCode });
+// Refusals after access and binding checks embed the current subject snapshot.
+const ChallengeRefusalDetail = <Codes extends Schema.Top & { readonly Type: ErrorCode }>(
+  codes: Codes,
+) => Schema.Struct({ ...ErrorFields, code: codes, challenge: Snapshot });
+const OperationRefusalDetail = <Codes extends Schema.Top & { readonly Type: ErrorCode }>(
+  codes: Codes,
+) => Schema.Struct({ ...ErrorFields, code: codes, operation: DeliverySnapshot });
+const IncorrectCodeDetail = ChallengeRefusalDetail(Schema.Literal("incorrect_code"));
+const errorEnvelope = <Codes extends Schema.Top & { readonly Type: typeof PlainCode.Type }>(
   identifier: string,
   codes: Codes,
 ) =>
@@ -43,6 +53,14 @@ const errorEnvelope = <
       code: codes,
     }),
   }).annotate({ identifier });
+const challengeEnvelope = <Codes extends Schema.Top & { readonly Type: ErrorCode }>(
+  identifier: string,
+  codes: Codes,
+) => Schema.Struct({ error: ChallengeRefusalDetail(codes) }).annotate({ identifier });
+const operationEnvelope = <Codes extends Schema.Top & { readonly Type: ErrorCode }>(
+  identifier: string,
+  codes: Codes,
+) => Schema.Struct({ error: OperationRefusalDetail(codes) }).annotate({ identifier });
 
 export const InvalidRequestError = errorEnvelope(
   "InvalidRequestError",
@@ -55,40 +73,50 @@ export const NotFoundError = errorEnvelope(
 );
 export const ConflictError = errorEnvelope(
   "ConflictError",
-  Schema.Literals([
-    "idempotency_conflict",
-    "request_in_progress",
-    "challenge_state_conflict",
-    "operation_state_conflict",
-    "managed_operation",
-  ]),
-);
-export const UnavailableChallengeError = errorEnvelope(
-  "UnavailableChallengeError",
-  Schema.Literals(["challenge_unavailable", "operation_unavailable"]),
+  Schema.Literals(["idempotency_conflict", "request_in_progress", "managed_operation"]),
 );
 export const RequestTooLargeError = errorEnvelope(
   "RequestTooLargeError",
   Schema.Literal("request_too_large"),
 );
-export const UnprocessableError = Schema.Struct({
-  error: Schema.Union([
-    IncorrectCodeDetail,
-    Schema.Struct({
-      ...PlainErrorDetail.fields,
-      code: Schema.Literals([
-        "invalid_recipient",
-        "delivery_option_not_allowed",
-        "policy_not_allowed",
-        "delivery_unavailable",
-      ]),
-    }),
+export const UnprocessableError = errorEnvelope(
+  "UnprocessableError",
+  Schema.Literals([
+    "invalid_recipient",
+    "delivery_option_not_allowed",
+    "policy_not_allowed",
+    "delivery_unavailable",
   ]),
-}).annotate({ identifier: "UnprocessableError" });
+);
 export const RateLimitError = errorEnvelope(
   "RateLimitError",
   Schema.Literals(["rate_limited", "cooldown_active"]),
 );
+const SendRefusalCode = Schema.Literals(["delivery_unavailable", "delivery_option_not_allowed"]);
+const LimitCode = Schema.Literals(["rate_limited", "cooldown_active"]);
+export const ChallengeConflictError = challengeEnvelope(
+  "ChallengeConflictError",
+  Schema.Literal("challenge_state_conflict"),
+);
+export const ChallengeUnavailableError = challengeEnvelope(
+  "ChallengeUnavailableError",
+  Schema.Literal("challenge_unavailable"),
+);
+export const IncorrectCodeError = Schema.Struct({ error: IncorrectCodeDetail }).annotate({
+  identifier: "IncorrectCodeError",
+});
+export const ChallengeSendError = challengeEnvelope("ChallengeSendError", SendRefusalCode);
+export const ChallengeRateLimitError = challengeEnvelope("ChallengeRateLimitError", LimitCode);
+export const OperationConflictError = operationEnvelope(
+  "OperationConflictError",
+  Schema.Literal("operation_state_conflict"),
+);
+export const OperationUnavailableError = operationEnvelope(
+  "OperationUnavailableError",
+  Schema.Literal("operation_unavailable"),
+);
+export const OperationSendError = operationEnvelope("OperationSendError", SendRefusalCode);
+export const OperationRateLimitError = operationEnvelope("OperationRateLimitError", LimitCode);
 export const InternalError = errorEnvelope("InternalError", Schema.Literal("internal_error"));
 export const TemporarilyUnavailableError = errorEnvelope(
   "TemporarilyUnavailableError",
@@ -99,8 +127,14 @@ export const HistoryCursorExpiredError = errorEnvelope(
   "HistoryCursorExpired",
   Schema.Literal("history_cursor_expired"),
 );
+// Snapshot-bearing members come first so decoding keeps the embedded subject.
 export const ErrorBody = Schema.Struct({
-  error: Schema.Union([PlainErrorDetail, IncorrectCodeDetail]),
+  error: Schema.Union([
+    IncorrectCodeDetail,
+    ChallengeRefusalDetail(SubjectRefusalCode),
+    OperationRefusalDetail(SubjectRefusalCode),
+    PlainErrorDetail,
+  ]),
 });
 export const ResponseBody = Schema.Union([
   DeliverySnapshot,
