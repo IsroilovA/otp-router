@@ -6,7 +6,7 @@ The [package README](../packages/client/README.md) covers installation, configur
 
 Creation and preparation DTOs support the optional [integration reference](api.md#integration-correlation). Keep its original presence and value when retrying; response and history DTOs expose it when supplied.
 
-Follow the [HTTP idempotency contract](api.md#idempotency) and [project isolation rules](projects.md). Timeouts and cancellation do not undo durable server work. Use [history cursors](history.md) to reconcile retained evidence; the client does not poll or maintain projections.
+Follow the [HTTP idempotency contract](api.md#idempotency) and [project isolation rules](projects.md). The opt-in `retry` option implements its bounded same-key retry for ambiguous failures only; see the package README for the retryable outcomes. Timeouts and cancellation do not undo durable server work. Use [history cursors](history.md) to reconcile retained evidence; the client does not poll or maintain projections.
 
 Use `createAdminClient()` with an administrator Bearer token for project provisioning, settings, lifecycle, grants, and audit. Project reads return `result.etag`; pass it as `etag` on subsequent project mutations. Backend clients select one project; administrator clients select targets per operation. See the [administration example](../examples/admin/run.ts).
 
