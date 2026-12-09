@@ -472,6 +472,32 @@ describe("independent durable external code delivery", () => {
     ).toMatchObject({ _tag: "Failure", failure: { code: "operation_unavailable" } });
     expect(await counts()).toMatchObject({ secrets: 0, fingerprints: 0, sends: 2 });
   });
+  it("forecasts no send time once the target cannot fit its delivery window", async () => {
+    const operationId = (await prepare()).body.operationId;
+    await Effect.runPromise(app().delivery.submitCode(submit(operationId)));
+    await runQueued();
+    await app().run(
+      app()
+        .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+    );
+    // The cooldown ends before expiry, but too late for the provider's request timeout.
+    await app().run(
+      app().pg`UPDATE otp_router.delivery_operations o
+        SET next_user_send_at = clock_timestamp() + interval '20 seconds',
+          expires_at = clock_timestamp() + interval '20 seconds' + make_interval(secs => s.send_timeout_ms / 2000.0)
+        FROM otp_router.operation_route_steps s WHERE s.operation_id = o.id AND o.id = ${operationId}`,
+    );
+    const refused = await Effect.runPromise(
+      app()
+        .delivery.deliver({ ...request({ action: "resend" }), operationId })
+        .pipe(Effect.flip),
+    );
+    expect(refused).toMatchObject({
+      code: "cooldown_active",
+      snapshot: { actions: { resend: { allowed: false, availableAt: null } } },
+    });
+    expect(refused.retryAt).toBeUndefined();
+  });
   it("does not commit a one-step operation when its code cannot be admitted", async () => {
     const result = await Effect.runPromise(
       app()
