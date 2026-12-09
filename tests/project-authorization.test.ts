@@ -639,7 +639,22 @@ describe("project isolation and authorization", () => {
       const current = await Effect.runPromise(
         app().delivery.status("alpha", created.body.operationId, "backend"),
       );
-      expect({ ...current.body, serverTime: closed.body.serverTime }).toEqual(closed.body);
+      // Only the read time and allowed actions' availability, which tracks it, may differ.
+      const { serverTime } = current.body;
+      const now = <A extends { readonly allowed: boolean }>(action: A) =>
+        action.allowed ? { ...action, availableAt: serverTime } : action;
+      const { actions } = closed.body;
+      expect(current.body).toEqual({
+        ...closed.body,
+        serverTime,
+        actions: {
+          submitCode: now(actions.submitCode),
+          close: now(actions.close),
+          resend: now(actions.resend),
+          next: now(actions.next),
+          select: now(actions.select),
+        },
+      });
     } finally {
       release.resolve();
       await sending;
