@@ -3,7 +3,7 @@
 An in-memory [OTP Router](https://github.com/IsroilovA/otp-router) for your backend's tests. It runs the real router engine and HTTP API in-process on [PGlite](https://pglite.dev), so idempotency replay, ETags, guess limits and locks, purpose/context binding, expiry, cooldowns, quotas and routing behave as in a deployment. No Docker, ports or network access. Requires Node.js 26.14.0 or newer. ESM only.
 
 ```sh
-npm install --save-dev --save-exact @otp-router/testing@0.1.0 @otp-router/client
+npm install --save-dev --save-exact @otp-router/testing@0.1.0 @otp-router/client@0.5.0
 ```
 
 Each version embeds one router build. Use the `@otp-router/client` version that the [release notes](https://github.com/IsroilovA/otp-router/blob/main/docs/releases.md) pair with it.
