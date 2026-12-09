@@ -2,7 +2,7 @@
 
 Use `@otp-router/client` from a trusted Node.js backend. Check the [release notes](releases.md) for supported client and server pairings before upgrading.
 
-The [package README](../packages/client/README.md) covers installation, configuration, errors, and timeouts; exported declarations define signatures and DTO fields. The [runnable example](../examples/client/README.md) exercises both capabilities with fake providers.
+The [package README](../packages/client/README.md) covers installation, configuration, errors, timeouts, and the `@otp-router/client/testing` fixture builders; exported declarations define signatures and DTO fields. The [runnable example](../examples/client/README.md) exercises both capabilities with fake providers.
 
 Creation and preparation DTOs support the optional [integration reference](api.md#integration-correlation). Keep its original presence and value when retrying; response and history DTOs expose it when supplied.
 

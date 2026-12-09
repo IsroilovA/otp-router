@@ -60,6 +60,12 @@ const makeOpenApiDocument = () => ({
 
 export const openApiDocument = /* @__PURE__ */ makeOpenApiDocument();
 
-export { ErrorBody } from "./responses.js";
-
-export { DeliveryInput } from "@otp-router/engine/challenges";
+export { ErrorBody, statusForError } from "./responses.js";
+export { errorMessages, responseHeaders } from "./errors.js";
+export {
+  DeliveryInput,
+  Snapshot as ChallengeSnapshot,
+  VerificationResult,
+} from "@otp-router/engine/challenges";
+export { Snapshot as DeliverySnapshot } from "@otp-router/engine/delivery";
+export { ProjectSnapshot } from "@otp-router/engine/projects";

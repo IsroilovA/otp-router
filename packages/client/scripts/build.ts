@@ -10,15 +10,16 @@ execFileSync(
   { stdio: "inherit" },
 );
 const external = /^effect(?:\/|$)/;
+const entries = ["index", "testing"];
 {
   await using javascript = await rolldown({
-    input: "src/index.ts",
+    input: Object.fromEntries(entries.map((entry) => [entry, `src/${entry}.ts`])),
     platform: "node",
     transform: { target: "node26" },
     external,
   });
   await javascript.write({
-    file: "dist/index.js",
+    dir: "dist",
     format: "es",
     sourcemap: true,
     sourcemapExcludeSources: true,
@@ -26,10 +27,10 @@ const external = /^effect(?:\/|$)/;
 }
 {
   await using declarations = await rolldown({
-    input: "dist/types/index.d.ts",
+    input: Object.fromEntries(entries.map((entry) => [entry, `dist/types/${entry}.d.ts`])),
     external,
     plugins: [dts({ dtsOnly: true, generator: "oxc", tsconfig: "tsconfig.build.json" })],
   });
-  await declarations.write({ file: "dist/index.d.ts", format: "es" });
+  await declarations.write({ dir: "dist", format: "es" });
 }
 await rm(new URL("../dist/types", import.meta.url), { recursive: true, force: true });

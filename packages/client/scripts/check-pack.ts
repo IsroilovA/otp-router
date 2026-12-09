@@ -80,6 +80,9 @@ await writeFile(
   join(temporary, "consumer.ts"),
   `
 import { createAdminClient, type ProjectDecodeDto, createClient, OtpRouterApiError, type CreateChallengeTransferDto, type ChallengeDecodeDto, type IncorrectCodeErrorDto } from "@otp-router/client";
+import { apiError, challengeSnapshot, toResponse } from "@otp-router/client/testing";
+export const fixture: ChallengeDecodeDto = challengeSnapshot({ state: "verified" });
+export const refusal: Response = toResponse(apiError("incorrect_code", { challenge: fixture }));
 const client = createClient({ baseUrl: "https://router.example", projectId: "demo", bearerToken: "secret" });
 const input: CreateChallengeTransferDto = { recipient: { type: "phone", phoneNumber: "+998901234567" }, purpose: "login", contextId: "session", policyId: "login" };
 const administrator = createAdminClient({ baseUrl: "https://router.example", bearerToken: "admin-secret" });
@@ -134,6 +137,10 @@ return Response.json({ error: { code: "unauthorized", message: "Unauthorized", r
 } });
 await assert.rejects(client.getChallenge("retained-id"), (error) => error instanceof OtpRouterApiError && error.error.code === "unauthorized" && error.status === 401);
 assert.equal(sends, 1);
+const { challengeSnapshot, toResponse } = await import("@otp-router/client/testing");
+const fixture = challengeSnapshot();
+const stubbed = createClient({ baseUrl: "https://router.example", projectId: "demo", bearerToken: "secret", fetch: async () => toResponse(fixture) });
+assert.deepEqual((await stubbed.getChallenge(fixture.challengeId)).data, fixture);
 `,
 );
 execFileSync(process.execPath, ["consumer.mjs"], { cwd: temporary, stdio: "inherit" });
