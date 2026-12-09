@@ -8,7 +8,7 @@ import {
   responseHeaders,
   statusForError,
 } from "@otp-router/server/api";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type {
   ApiErrorDto,
   ChallengeDecodeDto,
@@ -199,7 +199,9 @@ export const project = (overrides: Overrides<ProjectDecodeDto> = {}): ProjectFix
  */
 export const toResponse = (body: unknown, options: ResponseOptions = {}): Response => {
   const error = Schema.is(ErrorBody)(body) ? body.error : undefined;
-  const headers = new Headers(responseHeaders(options.replayed ?? false, error?.retryAt));
+  const headers = new Headers(
+    Effect.runSync(responseHeaders(options.replayed ?? false, error?.retryAt)),
+  );
   headers.set("x-request-id", options.requestId ?? error?.requestId ?? "req_test");
   if (options.etag !== undefined) headers.set("etag", options.etag);
   return Response.json(body, {
