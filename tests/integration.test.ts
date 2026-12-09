@@ -2571,7 +2571,7 @@ describe("PostgreSQL integration", () => {
             challengeId: secondId,
             requestId: randomUUID(),
             input: { code: secondCode, purpose: "login", contextId: "session-1" },
-          }),
+          }).pipe(Effect.provide(owner)),
         ),
       );
     const denied = await currentRuntime().run(challengeStatus(limited, firstId));
