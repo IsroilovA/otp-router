@@ -18,11 +18,20 @@ Server Releases include OpenAPI, an image digest reference, and SHA-256 checksum
 
 Versions below `1.0.0` may break compatibility. Release notes must identify supported client/server pairings and upgrade steps for breaking changes. Schema changes follow the [database upgrade procedure](operations.md#database-upgrades). Deployment requirements belong in the [operations guide](operations.md).
 
-## Server 0.5.0 and client 0.4.0
+## Server 0.6.0, client 0.5.0, and testing 0.1.0
 
-Client `0.4.0` supports server `0.5.0` through the same `/v1` HTTP contract. Both require Node.js 26.14.0 or newer and move to Effect 4.2.1.
+Client `0.5.0` supports only server `0.6.0`; the `/v1` path is unchanged but its response shapes are not. Testing `0.1.0` is the initial [in-memory test router](../packages/testing/README.md); it embeds the server `0.6.0` engine and pairs with client `0.5.0`.
 
-Server `0.5.0` requires PostgreSQL 19 or newer and a fresh database. It installs the `runtime-model-v5` baseline directly, rejects previous and unknown baselines, and refuses older PostgreSQL servers. pg-boss 12.41.0 installs its own schema in the new database. Follow the [database replacement procedure](operations.md#database-upgrades) on a PostgreSQL 19 server and provision the new database before switching traffic.
+Server `0.6.0` requires a fresh PostgreSQL 19 or newer database. It installs the `runtime-model-v6` baseline directly and rejects `runtime-model-v5` and unknown baselines; there is no migration. Follow the [database replacement procedure](operations.md#database-upgrades) and provision the new database before switching traffic.
+
+Upgrade callers with the server:
+
+- Delivery requests with `action: "next"`, the `actions.next` forecast, and the `no_next_provider` reason are removed. Use `resend`, whose `target` names the provider the router will choose, or `select` with an explicit channel or instance.
+- Every action carries a required, nullable `availableAt`; `null` means no known time within the subject's lifetime, so wait for a change event. Each `select` choice has its own forecast. See [action forecasts](api.md#status-and-action-forecasts).
+- Challenge and operation refusals embed the current `challenge` or `operation` snapshot. `incorrect_code` no longer has `reason`; a lockout appears as the embedded challenge's `failed`/`locked` state.
+- Engine diagnostics use the Effect JSON logger: event fields move under `annotations`, the event name is also `message`, and `level` is uppercase (`INFO`). Update log parsers and alerts.
+
+Client `0.5.0` adds opt-in same-key retries of ambiguous failures and DTO builders in `@otp-router/client/testing`.
 
 ## Changelog
 

@@ -3,7 +3,7 @@
 A typed Promise client for the self-hosted [OTP Router](https://github.com/IsroilovA/otp-router) HTTP API. Requires Node.js 26.14.0 or newer. ESM only. Pin the version and review [release compatibility and upgrade notes](https://github.com/IsroilovA/otp-router/blob/main/docs/releases.md) before upgrading.
 
 ```sh
-npm install --save-exact @otp-router/client@0.4.0
+npm install --save-exact @otp-router/client@0.5.0
 ```
 
 ```ts
