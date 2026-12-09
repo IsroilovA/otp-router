@@ -461,7 +461,10 @@ describe("public snapshots and transactional events", () => {
       expect(final).toMatchObject({
         state: terminal === "verified" ? "verified" : "failed",
         reason: terminal === "verified" ? null : terminal,
-        actions: { verify: { allowed: false }, resend: { allowed: false } },
+        actions: {
+          verify: { allowed: false, availableAt: null },
+          resend: { allowed: false, availableAt: null },
+        },
       });
       const all = await events(created.challengeId);
       expect(all).toHaveLength(2);

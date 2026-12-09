@@ -93,7 +93,7 @@ try { return (await client.createChallenge(input, { idempotencyKey: "retained-ke
 catch (error: unknown) {
   if (error instanceof OtpRouterApiError && error.error.code === "incorrect_code") {
     const detail: IncorrectCodeErrorDto = error.error;
-    if (detail.reason === "locked") throw new Error("No further guesses");
+    if (detail.challenge.reason === "locked") throw new Error("No further guesses");
   }
   throw error;
 }

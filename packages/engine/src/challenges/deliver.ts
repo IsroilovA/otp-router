@@ -10,6 +10,7 @@ import { operation, lockOperation, replay, saveResult } from "./idempotency.js";
 import { findChallenge, expire, requireActive } from "./store.js";
 import { findProjectChallenge } from "./store.js";
 import { snapshot } from "./publication.js";
+import { withChallengeSnapshot } from "./refusal.js";
 import { domainTransaction } from "../delivery/transaction.js";
 export const requestDelivery = (
   config: RuntimeConfiguration,
@@ -25,28 +26,30 @@ export const requestDelivery = (
       if (previous !== undefined) return previous;
       yield* requireActiveProject(access.project);
       const initial = yield* findProjectChallenge(request.projectId, request.challengeId);
-      yield* lockQuotas([admissionLimit(initial.delivery.recipient_token)]);
-      const locked = yield* findChallenge(request.challengeId, true);
-      const time = yield* databaseTime;
-      const challenge = yield* expire(locked, time);
-      yield* requireActive(challenge);
-      const attemptId = yield* requestSend(config, challenge.delivery, request.input, {
-        time,
-        principalId: request.principalId,
-      });
-      const response: SendResult = {
-        outcome: "delivery_queued",
-        replayed: false,
-        body: {
-          attemptId,
-          challenge: yield* snapshot(config, yield* findChallenge(challenge.id), time),
-        },
-      };
-      return yield* saveResult(config.settings.crypto, op, {
-        challengeId: challenge.id,
-        response,
-        active: true,
-        time,
-      });
+      return yield* Effect.gen(function* () {
+        yield* lockQuotas([admissionLimit(initial.delivery.recipient_token)]);
+        const locked = yield* findChallenge(request.challengeId, true);
+        const time = yield* databaseTime;
+        const challenge = yield* expire(locked, time);
+        yield* requireActive(challenge);
+        const attemptId = yield* requestSend(config, challenge.delivery, request.input, {
+          time,
+          principalId: request.principalId,
+        });
+        const response: SendResult = {
+          outcome: "delivery_queued",
+          replayed: false,
+          body: {
+            attemptId,
+            challenge: yield* snapshot(config, yield* findChallenge(challenge.id), time),
+          },
+        };
+        return yield* saveResult(config.settings.crypto, op, {
+          challengeId: challenge.id,
+          response,
+          active: true,
+          time,
+        });
+      }).pipe(withChallengeSnapshot(config, initial.id, request.input.action));
     }),
   );

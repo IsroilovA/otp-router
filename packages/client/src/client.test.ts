@@ -24,11 +24,11 @@ const snapshot: ChallengeDecodeDto = {
   expiresAt: "2026-09-29T10:00:00Z",
   serverTime: "2026-09-29T09:55:00Z",
   actions: {
-    verify: { allowed: true },
-    resend: { allowed: false },
-    next: { allowed: false },
-    cancel: { allowed: true },
-    select: { allowed: false, choices: [] },
+    verify: { allowed: true, availableAt: "2026-09-29T09:55:00Z" },
+    resend: { allowed: false, reason: "cooldown_active", availableAt: "2026-09-29T09:55:30Z" },
+    next: { allowed: false, reason: "no_next_provider", availableAt: null },
+    cancel: { allowed: true, availableAt: "2026-09-29T09:55:00Z" },
+    select: { allowed: false, reason: "manual_selection_disabled", availableAt: null, choices: [] },
   },
 };
 
@@ -198,6 +198,14 @@ describe("Promise HTTP client transport", () => {
   });
 
   it("returns discriminated API errors with retry metadata and does not retry by default", async () => {
+    const denied = { allowed: false, reason: "challenge_unavailable", availableAt: null } as const;
+    const locked = {
+      verify: denied,
+      resend: denied,
+      next: denied,
+      cancel: denied,
+      select: { ...denied, choices: [] },
+    };
     let calls = 0;
     const client = createClient({
       ...configuration,
@@ -207,9 +215,9 @@ describe("Promise HTTP client transport", () => {
           {
             error: {
               code: "incorrect_code",
-              reason: "locked",
               message: "Code rejected",
               requestId: "request-1",
+              challenge: { ...snapshot, state: "failed", reason: "locked", actions: locked },
             },
           },
           { status: 422, headers: { "Idempotency-Replayed": "true", "Retry-After": "10" } },
@@ -233,7 +241,7 @@ describe("Promise HTTP client transport", () => {
       retryAfter: "10",
     });
     if (error.error.code !== "incorrect_code") throw new Error("Expected incorrect code DTO");
-    expect(error.error.reason).toBe("locked");
+    expect(error.error.challenge).toMatchObject({ state: "failed", reason: "locked" });
     expect(calls).toBe(1);
 
     const invalidRecipient = createClient({

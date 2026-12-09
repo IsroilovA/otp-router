@@ -74,7 +74,30 @@ it.effect("preserves domain rejection details and committed incorrect-code respo
         error: {
           code: "incorrect_code",
           requestId: "original-request",
-          reason: "locked",
+          challenge: {
+            projectId: "demo",
+            operationId: "operation",
+            challengeId: "challenge",
+            revision: 2,
+            state: "failed",
+            reason: "locked",
+            channel: null,
+            provider: null,
+            expiresAt: "2026-09-20T10:05:00.000Z",
+            serverTime: "2026-09-20T10:01:00.000Z",
+            actions: {
+              verify: { allowed: false, reason: "challenge_unavailable", availableAt: null },
+              resend: { allowed: false, reason: "challenge_unavailable", availableAt: null },
+              next: { allowed: false, reason: "challenge_unavailable", availableAt: null },
+              cancel: { allowed: false, reason: "challenge_unavailable", availableAt: null },
+              select: {
+                allowed: false,
+                reason: "challenge_unavailable",
+                availableAt: null,
+                choices: [],
+              },
+            },
+          },
         },
       },
     };

@@ -45,7 +45,7 @@ CHALLENGE_ID=$(node -p 'JSON.parse(process.argv[1]).challengeId' "$MANAGED_RESPO
 curl -fsS "$BASE/v1/projects/demo/challenges/$CHALLENGE_ID" -H "Authorization: Bearer $API_KEY"
 ```
 
-A resend queues another attempt with the original code and deadline. Request it when `actions.resend.allowed` is true, or reconsider a timed cooldown denial after `actions.resend.availableAt` passes. [Action forecasts](../../docs/api.md#status-and-action-forecasts) do not refresh merely as time passes; the server revalidates every command. The local fake route has no next provider.
+A resend queues another attempt with the original code and deadline. Request it when `actions.resend.allowed` is true, or reconsider a denial after a non-null `actions.resend.availableAt` passes; `null` means wait for a change event. A refused request returns the current snapshot in its error. [Action forecasts](../../docs/api.md#status-and-action-forecasts) do not refresh merely as time passes; the server revalidates every command. The local fake route has no next provider.
 
 ```sh
 MANAGED_SEND_KEY=$(new_key)

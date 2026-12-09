@@ -58,13 +58,16 @@ try {
   );
 } catch (error: unknown) {
   if (error instanceof OtpRouterApiError && error.error.code === "incorrect_code") {
-    const locked = error.error.reason === "locked";
-    // Update your flow; a locked challenge cannot accept more guesses.
+    const { challenge } = error.error;
+    // The embedded snapshot is current; a locked challenge (failed/locked) accepts no more guesses.
+    const locked = challenge.reason === "locked";
   } else {
     throw error;
   }
 }
 ```
+
+Challenge and operation refusals after access checks, such as `cooldown_active` or `challenge_unavailable`, embed the current `challenge` or `operation` snapshot. Use its action forecasts instead of re-reading status; `retryAt` comes from the refused action's `availableAt`.
 
 `OtpRouterClientError` distinguishes configuration, invalid requests, invalid responses, transport failures, timeout, caller abort, and unexpected defects through `kind` and its `error` DTO. Raw bodies, credentials, and underlying network errors are not attached. A transport failure or timeout does not establish that a mutation failed on the server.
 

@@ -38,13 +38,15 @@ Public provider/channel describe confirmed acceptance, not route selection. Duri
 
 Revisions advance for meaningful committed changes. Reads refresh server time and can materialize an overdue expiry or update a verification forecast blocked by a [recipient guess quota that has since been disabled](configuration.md#recipient-guess-quota). A webhook can arrive before its HTTP response. Apply only higher revisions for the same subject and event kind.
 
-Action forecasts describe the last published transition. Use absolute retry/expiry times and server time for countdowns. A timed denial can be reconsidered after its deadline without another event. Forecasts and retry headers neither reserve capacity nor extend expiry; every action is revalidated. See [routing](routing.md).
+Every action reports `allowed`, a denial `reason`, and `availableAt`. An allowed action is available at the snapshot's server time. A denied action reports a known time strictly before expiry; `null` means no known time within this challenge or operation's lifetime (terminal state, exhausted send budget, missing provider, or a limit outlasting expiry), so wait for a change event.
+
+Denied forecasts describe the last published transition; reads refresh only server time and allowed actions. A timed denial can be reconsidered after its time without another event. Use absolute times and server time for countdowns. Forecasts and retry headers neither reserve capacity nor extend expiry; every action is revalidated. See [routing](routing.md).
 
 ## Idempotency
 
 Use a fresh random `Idempotency-Key` for each intended mutation and retain it with the payload for retries. Do not embed secrets or deliberately recycle keys. Keys are scoped to deployment, project, operation, and target where applicable; changed validated input conflicts with a saved request.
 
-A matching replay returns the original status/body, marked by `Idempotency-Replayed`. The snapshot can be stale; use revisions and status reads to reconcile.
+A matching replay returns the original status/body, marked by `Idempotency-Replayed`. Its snapshots, including one embedded in a saved `incorrect_code`, can be stale; use revisions and status reads to reconcile.
 
 Creation/preparation fingerprints include `integrationReference`. Changing its exact value, adding it, or removing it under the same request identity conflicts; matching retries return the original receipt.
 
@@ -56,7 +58,9 @@ After a lost response, ambiguous commit, or server error, retry with bounded bac
 
 ## Errors and callbacks
 
-Branch on stable error codes, never message text. Lockout ends further guesses; an ordinary incorrect guess does not. Expired/cancelled operations cannot resume. Responses must be non-cacheable and free of sensitive details; never log request bodies or authorization headers.
+Branch on stable error codes, never message text. Once project access and, for verification, the purpose/context binding pass, a challenge or operation refusal embeds the current committed snapshot as `challenge` or `operation`; read its state, reason, and forecasts instead of re-reading status. Unknown or unbound IDs return plain not-found errors. `retryAt` and `Retry-After` appear only when the refused action's embedded `availableAt` is in the future.
+
+`incorrect_code` also embeds the challenge; lockout appears there as `failed`/`locked` and ends further guesses, while an ordinary incorrect guess does not. Expired/cancelled operations cannot resume. Responses must be non-cacheable and free of sensitive details; never log request bodies or authorization headers.
 
 Provider callbacks use independent authentication over bounded raw bytes. Acknowledge only after durable ingestion. Duplicate, early, or out-of-order reports cannot verify a challenge or repeat a routing transition. Each adapter owns its handshake protocol.
 

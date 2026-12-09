@@ -16,20 +16,46 @@ import type { Attempt, Operation } from "./records.js";
 import { findAttempt } from "./store.js";
 
 type Action = Snapshot["actions"]["resend"];
-const deny = (reason: NonNullable<Action["reason"]>, availableAt?: string): Action => ({
+const allow = (time: Date): Action => ({ allowed: true, availableAt: time.toISOString() });
+const deny = (
+  reason: NonNullable<Action["reason"]>,
+  availableAt: string | null = null,
+): Action => ({
   allowed: false,
   reason,
-  ...(availableAt === undefined ? {} : { availableAt }),
+  availableAt,
 });
-const activeAction = (operation: Operation): Action =>
+// A forecast is useful only inside the operation lifetime; later or unknown times are null.
+export const forecast = (expiresAt: Date, at: string | undefined) =>
+  at !== undefined && Date.parse(at) < expiresAt.getTime() ? at : null;
+// Allowed actions are available at the reader's server time, not the publication time.
+export const atServerTime = (snapshot: Snapshot, serverTime: string): Snapshot => {
+  const now = <A extends Action>(action: A): A =>
+    action.allowed ? { ...action, availableAt: serverTime } : action;
+  const { actions } = snapshot;
+  return {
+    ...snapshot,
+    serverTime,
+    actions: {
+      submitCode: now(actions.submitCode),
+      close: now(actions.close),
+      resend: now(actions.resend),
+      next: now(actions.next),
+      select: now(actions.select),
+    },
+  };
+};
+const activeAction = (operation: Operation, time: Date): Action =>
   operation.state === "active"
-    ? { allowed: true }
+    ? allow(time)
     : deny(operation.state === "prepared" ? "code_required" : "operation_unavailable");
 const sendAction = (operation: Operation, time: Date, retryAt: string | undefined): Action => {
-  const active = activeAction(operation);
+  const active = activeAction(operation, time);
   if (!active.allowed) return active;
   const blocked = userSendBlock(operation, time, retryAt);
-  return blocked === undefined ? { allowed: true } : deny(blocked.code, blocked.retryAt);
+  return blocked === undefined
+    ? active
+    : deny(blocked.code, forecast(operation.expires_at, blocked.retryAt));
 };
 const deliveryActions = (
   operation: Operation,
@@ -41,7 +67,7 @@ const deliveryActions = (
   },
 ) => {
   const { options, stopped, time } = availability;
-  const common = stopped ? deny("delivery_unavailable") : activeAction(operation);
+  const common = stopped ? deny("delivery_unavailable") : activeAction(operation, time);
   const manual = options.filter((option) => option.provider.manualSelectionAllowed);
   const choices = manual.map(({ provider }) => ({
     providerInstanceId: provider.providerInstanceId,
@@ -117,9 +143,8 @@ export const buildSnapshot = (config: RuntimeConfiguration, operation: Operation
       serverTime: time.toISOString(),
       actions: {
         ...actions,
-        submitCode:
-          operation.state === "prepared" ? { allowed: true } : deny("operation_unavailable"),
-        close: operation.state === "expired" ? deny("operation_unavailable") : { allowed: true },
+        submitCode: operation.state === "prepared" ? allow(time) : deny("operation_unavailable"),
+        close: operation.state === "expired" ? deny("operation_unavailable") : allow(time),
       },
     } satisfies Snapshot;
   });
@@ -189,9 +214,8 @@ const preparedSnapshot = (operation: Operation, time: Date) => {
     expiresAt: operation.expires_at.toISOString(),
     serverTime: time.toISOString(),
     actions: {
-      submitCode:
-        operation.state === "prepared" ? { allowed: true } : deny("operation_unavailable"),
-      close: { allowed: true },
+      submitCode: operation.state === "prepared" ? allow(time) : deny("operation_unavailable"),
+      close: allow(time),
       resend: unavailable,
       next: unavailable,
       select: { ...unavailable, choices: [] },

@@ -7,6 +7,7 @@ export {
   CreateInput,
   VerifyInput,
   Snapshot,
+  type Refusal,
   ChallengeEvent,
   VerificationResult,
   DeliveryResult,
@@ -27,4 +28,4 @@ export {
   Locale,
   RoutingContext,
 } from "../delivery/input.js";
-export { DomainError, ErrorCode } from "../errors.js";
+export { DomainError, ErrorCode, SubjectRefusalCode } from "../errors.js";

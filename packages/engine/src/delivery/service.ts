@@ -7,7 +7,7 @@ import { Effect, Layer, Schema } from "effect";
 import type { SqlClient } from "effect/sql";
 import { RouterConfig } from "../config/runtime.js";
 import { databaseTime } from "../database/transaction.js";
-import { DomainError } from "../errors.js";
+import { DomainError, type ErrorCode } from "../errors.js";
 import type { Queue } from "../queue/client.js";
 import {
   Delivery,
@@ -17,6 +17,7 @@ import {
   DeliverRequest,
   CloseRequest,
   type OperationResult,
+  type Snapshot,
 } from "./contracts.js";
 import type { DeliveryOwner } from "./owner.js";
 import { domainTransaction, deliveryTransaction } from "./transaction.js";
@@ -32,6 +33,7 @@ import {
 import { snapshot } from "./publication.js";
 import { identity, replay, save } from "./idempotency.js";
 import { requestSend } from "./actions.js";
+import { withOperationSnapshot } from "./refusal.js";
 import type { RuntimeConfiguration } from "../config/config.js";
 
 const prepare = (
@@ -90,6 +92,16 @@ type Mutation =
   | { readonly action: "deliver"; readonly request: typeof DeliverRequest.Type }
   | { readonly action: "close"; readonly request: typeof CloseRequest.Type };
 
+const actionName = (command: Mutation): keyof Snapshot["actions"] => {
+  switch (command.action) {
+    case "submit":
+      return "submitCode";
+    case "deliver":
+      return command.request.input.action;
+    case "close":
+      return "close";
+  }
+};
 const mutate = (config: RuntimeConfiguration, command: Mutation) =>
   domainTransaction(
     config,
@@ -105,41 +117,43 @@ const mutate = (config: RuntimeConfiguration, command: Mutation) =>
       if (previous !== undefined) return previous;
       if (action !== "close") yield* requireActiveProject(access.project);
       const initial = yield* findProjectOperation(request.projectId, request.operationId);
-      if (action === "deliver") yield* lockQuotas([admissionLimit(initial.recipient_token)]);
-      const locked = yield* findOperation(request.operationId, true);
-      yield* requireExternal(locked);
-      const time = yield* databaseTime;
-      const operation = yield* expire(locked, time);
-      switch (command.action) {
-        case "submit":
-          yield* attachCode(config, operation, command.request.input.code, request.principalId);
-          break;
-        case "deliver":
-          yield* requestSend(config, operation, command.request.input, {
-            time,
-            principalId: request.principalId,
-          });
-          break;
-        case "close":
-          if (operation.state !== "closed" && operation.state !== "expired")
-            yield* terminate(operation, "closed", time);
-          break;
-      }
-      const current = yield* findOperation(operation.id);
-      const response: OperationResult = {
-        outcome:
-          action === "close" || (action === "submit" && operation.state === "active")
-            ? "completed"
-            : "delivery_queued",
-        body: yield* snapshot(config, current, time),
-        replayed: false,
-      };
-      return yield* save(config.settings.crypto, id, input, {
-        response,
-        active: current.state === "active" || current.state === "prepared",
-        time,
-        ...(code === undefined ? {} : { code }),
-      });
+      yield* requireExternal(initial);
+      return yield* Effect.gen(function* () {
+        if (action === "deliver") yield* lockQuotas([admissionLimit(initial.recipient_token)]);
+        const locked = yield* findOperation(request.operationId, true);
+        const time = yield* databaseTime;
+        const operation = yield* expire(locked, time);
+        switch (command.action) {
+          case "submit":
+            yield* attachCode(config, operation, command.request.input.code, request.principalId);
+            break;
+          case "deliver":
+            yield* requestSend(config, operation, command.request.input, {
+              time,
+              principalId: request.principalId,
+            });
+            break;
+          case "close":
+            if (operation.state !== "closed" && operation.state !== "expired")
+              yield* terminate(operation, "closed", time);
+            break;
+        }
+        const current = yield* findOperation(operation.id);
+        const response: OperationResult = {
+          outcome:
+            action === "close" || (action === "submit" && operation.state === "active")
+              ? "completed"
+              : "delivery_queued",
+          body: yield* snapshot(config, current, time),
+          replayed: false,
+        };
+        return yield* save(config.settings.crypto, id, input, {
+          response,
+          active: current.state === "active" || current.state === "prepared",
+          time,
+          ...(code === undefined ? {} : { code }),
+        });
+      }).pipe(withOperationSnapshot(config, initial.id, actionName(command)));
     }),
   );
 export const deliveryStatus = (config: RuntimeConfiguration, id: string) =>
@@ -163,11 +177,11 @@ export const DeliveryLive = Layer.effect(
     const context = yield* Effect.context<
       PgClient.PgClient | SqlClient.SqlClient | Queue | DeliveryOwner
     >();
-    const run = <E extends DomainError | InfrastructureError>(
+    const run = <E extends DomainError<ErrorCode, Snapshot>>(
       operation: ApplicationOperation,
       effect: Effect.Effect<
         OperationResult,
-        E,
+        E | InfrastructureError,
         PgClient.PgClient | SqlClient.SqlClient | Queue | DeliveryOwner
       >,
       requestId?: string,

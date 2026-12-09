@@ -457,10 +457,12 @@ const expectVerifyForecast = (
   snapshot: Snapshot,
   expected: "challenge_unavailable" | "rate_limited" | undefined,
 ) => {
-  const { allowed, reason, availableAt } = snapshot.actions.verify;
-  expect(allowed).toBe(expected === undefined);
-  expect(reason).toBe(expected);
-  expect(availableAt !== undefined).toBe(expected === "rate_limited");
+  // The fifteen-minute guess window outlasts these challenges, so its denial has no time.
+  expect(snapshot.actions.verify).toEqual(
+    expected === undefined
+      ? { allowed: true, availableAt: snapshot.serverTime }
+      : { allowed: false, reason: expected, availableAt: null },
+  );
 };
 
 const count = async (table: string): Promise<number> => {
@@ -1040,9 +1042,24 @@ describe("PostgreSQL integration", () => {
           input: { code: submittedCode, purpose: "login", contextId: "session-1" },
         }),
       );
+    const unbound = await Effect.runPromise(
+      Effect.result(
+        currentRuntime().router.verify({
+          principalId: "backend",
+          projectId: "demo",
+          key: "wrong-context",
+          challengeId,
+          requestId: randomUUID(),
+          input: { code: firstWrong, purpose: "login", contextId: "session-2" },
+        }),
+      ),
+    );
+    expect(unbound).toMatchObject({ _tag: "Failure", failure: { code: "challenge_not_found" } });
+    expect(unbound).not.toHaveProperty(["failure", "snapshot"]);
     const first = await verifyWrong("wrong-1");
     const replayed = await verifyWrong("wrong-1");
     expect(first.replayed).toBe(false);
+    expect(replayed.body).toEqual(first.body);
     expect(replayed.replayed).toBe(true);
     expect(
       await Effect.runPromise(
@@ -1067,7 +1084,14 @@ describe("PostgreSQL integration", () => {
     await verifyWrong("wrong-2");
     const locked = await verifyWrong("wrong-3");
     expect(locked.body).toMatchObject({
-      error: { code: "incorrect_code", reason: "locked" },
+      error: {
+        code: "incorrect_code",
+        challenge: {
+          state: "failed",
+          reason: "locked",
+          actions: { verify: { allowed: false, availableAt: null } },
+        },
+      },
     });
     const state = await query(
       Schema.Struct({ incorrect_guesses: Schema.Int, verification_state: Schema.String }),
@@ -2152,8 +2176,8 @@ describe("PostgreSQL integration", () => {
     expect(status.body).toMatchObject({
       state: "accepted",
       actions: {
-        resend: { allowed: false, reason: "rate_limited" },
-        verify: { allowed: true },
+        resend: { allowed: false, reason: "rate_limited", availableAt: null },
+        verify: { allowed: true, availableAt: status.body.serverTime },
       },
     });
     expect(await count("challenge_secrets")).toBe(1);
@@ -2554,14 +2578,24 @@ describe("PostgreSQL integration", () => {
     expectVerifyForecast(denied.body, "rate_limited");
     const blocked = {
       _tag: "Failure",
-      failure: { code: "rate_limited", retryAt: denied.body.actions.verify.availableAt },
+      failure: {
+        code: "rate_limited",
+        snapshot: { challengeId: secondId, actions: { verify: denied.body.actions.verify } },
+      },
     };
-    expect(await attemptCorrect("guess-cap-blocked-a")).toMatchObject(blocked);
-    expect(await attemptCorrect("guess-cap-blocked-b")).toMatchObject(blocked);
+    for (const key of ["guess-cap-blocked-a", "guess-cap-blocked-b"]) {
+      const result = await attemptCorrect(key);
+      expect(result).toMatchObject(blocked);
+      expect(result).not.toHaveProperty(["failure", "retryAt"]);
+    }
     const disabled = withSettings({ recipientGuessLimit15m: null });
     const reopened = await currentRuntime().run(challengeStatus(disabled, firstId));
     expect(reopened.body).toMatchObject({ revision: denied.body.revision + 1 });
-    expect(reopened.body.actions).toEqual({ ...denied.body.actions, verify: { allowed: true } });
+    expect(reopened.body.actions).toEqual({
+      ...denied.body.actions,
+      verify: { allowed: true, availableAt: reopened.body.serverTime },
+      cancel: { allowed: true, availableAt: reopened.body.serverTime },
+    });
     expect(
       await query(
         Counts,
@@ -2606,14 +2640,23 @@ describe("PostgreSQL integration", () => {
           const requestId = randomUUID();
           const result = await harness.run(verify(guess, requestId));
           expect(result.outcome).toBe("incorrect_code");
-          expect(result.body).toEqual({
+          const snapshot = (await harness.run(challengeStatus(config, challengeId))).body;
+          expect(result.body).toMatchObject({
             error: {
               code: "incorrect_code",
               requestId,
-              ...(locked ? { reason: "locked" } : {}),
+              challenge: {
+                revision: snapshot.revision,
+                reason: snapshot.reason,
+                actions: {
+                  verify: snapshot.actions.verify.allowed
+                    ? { allowed: true }
+                    : snapshot.actions.verify,
+                },
+              },
             },
           });
-          const snapshot = (await harness.run(challengeStatus(config, challengeId))).body;
+          expect(result.body).not.toHaveProperty(["error", "retryAt"]);
           expect(snapshot.reason === "locked").toBe(locked);
           expectVerifyForecast(snapshot, locked ? "challenge_unavailable" : activeForecast);
         }
@@ -2809,8 +2852,16 @@ describe("PostgreSQL integration", () => {
     );
     expect(result).toMatchObject({
       _tag: "Failure",
-      failure: { code: "challenge_unavailable" },
+      failure: {
+        code: "challenge_unavailable",
+        snapshot: {
+          state: "failed",
+          reason: "expired",
+          actions: { resend: { allowed: false, availableAt: null } },
+        },
+      },
     });
+    expect(result).not.toHaveProperty(["failure", "retryAt"]);
     expect(
       await query(
         Schema.Struct({ verification_state: Schema.String }),
@@ -3006,7 +3057,10 @@ it("retains the published forecast while revalidating changed shared restriction
     harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-primary',${retryAt})`,
   );
   const status = await Effect.runPromise(harness.router.status("demo", challengeId, "backend"));
-  expect(status.body).toMatchObject({ revision: before.revision, actions: before.actions });
+  expect(status.body).toMatchObject({
+    revision: before.revision,
+    actions: { resend: before.actions.resend },
+  });
   const request = {
     principalId: "backend",
     projectId: "demo",
@@ -3015,21 +3069,32 @@ it("retains the published forecast while revalidating changed shared restriction
     requestId: randomUUID(),
     input: { action: "resend" as const },
   };
+  // A refusal republishes the forecast it is based on and embeds it.
   expect(await Effect.runPromise(Effect.result(harness.router.deliver(request)))).toMatchObject({
     _tag: "Failure",
-    failure: { code: "rate_limited", retryAt: retryAt.toISOString() },
+    failure: {
+      code: "rate_limited",
+      retryAt: retryAt.toISOString(),
+      snapshot: {
+        revision: before.revision + 1,
+        actions: {
+          resend: { allowed: false, reason: "rate_limited", availableAt: retryAt.toISOString() },
+        },
+      },
+    },
   });
   expect(primary.sends).toHaveLength(1);
   expect(await count("delivery_attempts")).toBe(1);
   await harness.run(
     harness.pg`UPDATE otp_router.provider_restrictions SET retry_at = clock_timestamp() WHERE provider_instance_id = 'fake-primary'`,
   );
-  const cooldownStatus = Schema.decodeUnknownSync(Snapshot)(
-    (await Effect.runPromise(harness.router.status("demo", challengeId, "backend"))).body,
-  );
-  expect(cooldownStatus.actions.resend.reason).toBe("cooldown_active");
+  expect(before.actions.resend.reason).toBe("cooldown_active");
   expect(await Effect.runPromise(Effect.result(harness.router.deliver(request)))).toMatchObject({
     _tag: "Failure",
-    failure: { code: "cooldown_active", retryAt: cooldownStatus.actions.resend.availableAt },
+    failure: {
+      code: "cooldown_active",
+      retryAt: before.actions.resend.availableAt,
+      snapshot: { revision: before.revision + 2, actions: { resend: before.actions.resend } },
+    },
   });
 });

@@ -21,20 +21,56 @@ import {
   commonErrors,
   conflict,
   notFound,
-  unavailable,
   tooLarge,
   unprocessable,
   rateLimit,
 } from "../contracts.js";
+import {
+  ChallengeConflictError,
+  ChallengeRateLimitError,
+  ChallengeSendError,
+  ChallengeUnavailableError,
+  IncorrectCodeError,
+  OperationConflictError,
+  OperationRateLimitError,
+  OperationSendError,
+  OperationUnavailableError,
+} from "../responses.js";
 
 const params = { projectId: Schema.String, challengeId: Schema.String };
+const operationParams = { projectId: Schema.String, operationId: Schema.String };
+const creationErrors = [...commonErrors, conflict, tooLarge, unprocessable, rateLimit];
+// Refusals after access/binding checks embed the subject snapshot; see responses.ts.
+const challengeErrors = [
+  ...commonErrors,
+  notFound,
+  conflict,
+  ChallengeConflictError.pipe(HttpApiSchema.status(409)),
+  ChallengeUnavailableError.pipe(HttpApiSchema.status(410)),
+  tooLarge,
+];
+const challengeSendErrors = [
+  ...challengeErrors,
+  ChallengeSendError.pipe(HttpApiSchema.status(422)),
+  ChallengeRateLimitError.pipe(HttpApiSchema.status(429)),
+];
+const operationErrors = [
+  ...commonErrors,
+  notFound,
+  conflict,
+  OperationConflictError.pipe(HttpApiSchema.status(409)),
+  OperationUnavailableError.pipe(HttpApiSchema.status(410)),
+  tooLarge,
+  OperationSendError.pipe(HttpApiSchema.status(422)),
+  OperationRateLimitError.pipe(HttpApiSchema.status(429)),
+];
 export const ApplicationGroup = HttpApiGroup.make("application").add(
   HttpApiEndpoint.post("prepareDelivery", "/v1/projects/:projectId/delivery-operations", {
     params: { projectId: Schema.String },
     headers: MutationHeaders,
     payload: PrepareInput,
     success: DeliverySnapshot.pipe(HttpApiSchema.status(201)),
-    error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+    error: creationErrors,
   })
     .middleware(RequestValidation)
     .middleware(ApplicationAuth),
@@ -43,14 +79,14 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
     headers: MutationHeaders,
     payload: ExternalCreateInput,
     success: DeliverySnapshot.pipe(HttpApiSchema.status(201)),
-    error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+    error: creationErrors,
   })
     .middleware(RequestValidation)
     .middleware(ApplicationAuth),
   HttpApiEndpoint.get("getDelivery", "/v1/projects/:projectId/delivery-operations/:operationId", {
-    params: { projectId: Schema.String, operationId: Schema.String },
+    params: operationParams,
     success: DeliverySnapshot,
-    error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+    error: [...commonErrors, notFound],
   })
     .middleware(RequestValidation)
     .middleware(ApplicationAuth),
@@ -58,11 +94,11 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
     "submitDeliveryCode",
     "/v1/projects/:projectId/delivery-operations/:operationId/code",
     {
-      params: { projectId: Schema.String, operationId: Schema.String },
+      params: operationParams,
       headers: MutationHeaders,
       payload: SubmitInput,
       success: [DeliverySnapshot, DeliverySnapshot.pipe(HttpApiSchema.status(202))],
-      error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+      error: operationErrors,
     },
   )
     .middleware(RequestValidation)
@@ -71,11 +107,11 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
     "sendDelivery",
     "/v1/projects/:projectId/delivery-operations/:operationId/deliveries",
     {
-      params: { projectId: Schema.String, operationId: Schema.String },
+      params: operationParams,
       headers: MutationHeaders,
       payload: DeliveryInput,
       success: DeliverySnapshot.pipe(HttpApiSchema.status(202)),
-      error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+      error: operationErrors,
     },
   )
     .middleware(RequestValidation)
@@ -84,11 +120,11 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
     "closeDelivery",
     "/v1/projects/:projectId/delivery-operations/:operationId/close",
     {
-      params: { projectId: Schema.String, operationId: Schema.String },
+      params: operationParams,
       headers: MutationHeaders,
       payload: Schema.Struct({}),
       success: DeliverySnapshot,
-      error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+      error: operationErrors,
     },
   )
     .middleware(RequestValidation)
@@ -98,7 +134,7 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
     headers: MutationHeaders,
     payload: CreateInput,
     success: Snapshot.pipe(HttpApiSchema.status(201)),
-    error: [...commonErrors, conflict, tooLarge, unprocessable, rateLimit],
+    error: creationErrors,
   })
     .middleware(RequestValidation)
     .middleware(ApplicationAuth)
@@ -121,7 +157,11 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
       headers: MutationHeaders,
       payload: VerifyInput,
       success: VerificationResult,
-      error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+      error: [
+        ...challengeErrors,
+        IncorrectCodeError.pipe(HttpApiSchema.status(422)),
+        ChallengeRateLimitError.pipe(HttpApiSchema.status(429)),
+      ],
     },
   )
     .middleware(RequestValidation)
@@ -135,7 +175,7 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
       headers: MutationHeaders,
       payload: DeliveryInput,
       success: DeliveryResult.pipe(HttpApiSchema.status(202)),
-      error: [...commonErrors, notFound, conflict, unavailable, tooLarge, unprocessable, rateLimit],
+      error: challengeSendErrors,
     },
   )
     .middleware(RequestValidation)
@@ -151,7 +191,7 @@ export const ApplicationGroup = HttpApiGroup.make("application").add(
       headers: MutationHeaders,
       payload: Schema.Struct({}),
       success: Snapshot,
-      error: [...commonErrors, notFound, conflict, tooLarge],
+      error: challengeErrors,
     },
   )
     .middleware(RequestValidation)

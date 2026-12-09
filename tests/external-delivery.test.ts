@@ -251,16 +251,25 @@ describe("independent durable external code delivery", () => {
       const result = await Effect.runPromise(
         app().delivery.submitCode(submit(operationId)).pipe(Effect.result),
       );
-      expect(result).toMatchObject({ _tag: "Failure", failure: { code: "operation_unavailable" } });
       const snapshot = (
         await Effect.runPromise(app().delivery.status("demo", operationId, "backend"))
       ).body;
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { code: "operation_unavailable", snapshot: { state: snapshot.state } },
+      });
+      expect(result).not.toHaveProperty(["failure", "retryAt"]);
       expect(snapshot).toMatchObject({
         state: terminal === "close" ? "closed" : "expired",
         actions: {
-          resend: { allowed: false, reason: "operation_unavailable" },
-          next: { allowed: false, reason: "operation_unavailable" },
-          select: { allowed: false, reason: "operation_unavailable", choices: [] },
+          resend: { allowed: false, reason: "operation_unavailable", availableAt: null },
+          next: { allowed: false, reason: "operation_unavailable", availableAt: null },
+          select: {
+            allowed: false,
+            reason: "operation_unavailable",
+            availableAt: null,
+            choices: [],
+          },
         },
       });
       expect(await counts()).toEqual({ attempts: 0, secrets: 0, fingerprints: 0, sends: 0 });
