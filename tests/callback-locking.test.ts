@@ -96,7 +96,13 @@ beforeAll(async () => {
     fixtures: {
       defaultLocale: "en",
       fallbackLocales: [],
-      policies: { login: { providerInstanceIds: ["primary", "secondary"], managed: {} } },
+      policies: {
+        login: {
+          providerInstanceIds: ["primary", "secondary"],
+          manualSelectionEnabled: true,
+          managed: {},
+        },
+      },
       purposes: { login: ["login"] },
     },
     providerFixtures: ["primary", "secondary"].map((id) =>
@@ -170,7 +176,7 @@ const prepareOperations = async () => {
         key: randomUUID(),
         requestId: randomUUID(),
         challengeId: challenge.challengeId,
-        input: { action: "next" },
+        input: { action: "select", choice: { type: "provider", providerInstanceId: "secondary" } },
       }),
     );
     const secondary = await reserve();

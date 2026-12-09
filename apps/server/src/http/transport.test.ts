@@ -30,8 +30,12 @@ const snapshot: Snapshot = {
   serverTime: "2026-09-20T10:00:00.000Z",
   actions: {
     verify: { allowed: true, availableAt: "2026-09-20T10:00:00.000Z" },
-    resend: { allowed: false, reason: "cooldown_active", availableAt: "2026-09-20T10:00:30.000Z" },
-    next: { allowed: false, reason: "no_next_provider", availableAt: null },
+    resend: {
+      allowed: false,
+      reason: "cooldown_active",
+      availableAt: "2026-09-20T10:00:30.000Z",
+      target: { providerInstanceId: "sms-main", channel: "sms", label: "SMS" },
+    },
     select: {
       allowed: false,
       reason: "manual_selection_disabled",
@@ -372,7 +376,7 @@ describe("HTTP transport", () => {
       ...snapshot,
       actions: {
         ...snapshot.actions,
-        resend: { allowed: false, reason: "cooldown_active", availableAt },
+        resend: { ...snapshot.actions.resend, availableAt },
       },
     };
     const refused = await server.handler(

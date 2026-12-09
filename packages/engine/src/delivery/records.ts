@@ -64,7 +64,7 @@ export const Attempt = Schema.Struct({
   provider_instance_id: Schema.String,
   route_position: Schema.Int,
   routing_revision: Schema.Int,
-  reason: Schema.Literals(["initial", "fallback", "resend", "next", "select"]),
+  reason: Schema.Literals(["initial", "fallback", "resend", "select"]),
   created_at: Schema.Date,
   state: AttemptState,
   committed_at: Schema.NullOr(Schema.Date),

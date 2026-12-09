@@ -38,7 +38,7 @@ Public provider/channel describe confirmed acceptance, not route selection. Duri
 
 Revisions advance for meaningful committed changes. Reads refresh server time and can materialize an overdue expiry or update a verification forecast blocked by a [recipient guess quota that has since been disabled](configuration.md#recipient-guess-quota). A webhook can arrive before its HTTP response. Apply only higher revisions for the same subject and event kind.
 
-Every action reports `allowed`, a denial `reason`, and `availableAt`. An allowed action is available at the snapshot's server time. A denied action reports a known time strictly before expiry; `null` means no known time within this challenge or operation's lifetime (terminal state, exhausted send budget, missing provider, or a limit outlasting expiry), so wait for a change event.
+Every action reports `allowed`, a denial `reason`, and `availableAt`. `resend.target` names the provider a resend would use, or `null` when none can be targeted. Each `select` choice carries its own forecast; the `select` action summarizes the soonest choice. An allowed action is available at the snapshot's server time. A denied action reports a known time strictly before expiry; `null` means no known time within this challenge or operation's lifetime (terminal state, exhausted send budget, missing provider, or a limit outlasting expiry), so wait for a change event.
 
 Denied forecasts describe the last published transition; reads refresh only server time and allowed actions. A timed denial can be reconsidered after its time without another event. Use absolute times and server time for countdowns. Forecasts and retry headers neither reserve capacity nor extend expiry; every action is revalidated. See [routing](routing.md).
 
@@ -58,7 +58,7 @@ After a lost response, ambiguous commit, or server error, retry with bounded bac
 
 ## Errors and callbacks
 
-Branch on stable error codes, never message text. Once project access and, for verification, the purpose/context binding pass, a challenge or operation refusal embeds the current committed snapshot as `challenge` or `operation`; read its state, reason, and forecasts instead of re-reading status. Unknown or unbound IDs return plain not-found errors. `retryAt` and `Retry-After` appear only when the refused action's embedded `availableAt` is in the future.
+Branch on stable error codes, never message text. Once project access and, for verification, the purpose/context binding pass, a challenge or operation refusal embeds the current committed snapshot as `challenge` or `operation`; read its state, reason, and forecasts instead of re-reading status. Unknown or unbound IDs return plain not-found errors. `retryAt` and `Retry-After` appear only when the refused action's embedded `availableAt` is in the future; for `select`, that is the soonest choice matching the requested channel or instance.
 
 `incorrect_code` also embeds the challenge; lockout appears there as `failed`/`locked` and ends further guesses, while an ordinary incorrect guess does not. Expired/cancelled operations cannot resume. Responses must be non-cacheable and free of sensitive details; never log request bodies or authorization headers.
 

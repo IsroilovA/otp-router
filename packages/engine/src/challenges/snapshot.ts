@@ -2,14 +2,14 @@ import type { Snapshot as DeliverySnapshot } from "../delivery/contracts.js";
 import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
 import { quotaRetryAt, recipientGuessLimits } from "../delivery/quotas.js";
-import { forecast } from "../delivery/snapshot.js";
+import { availableNow, forecast } from "../delivery/snapshot.js";
 import type { Snapshot } from "./contracts.js";
 import type { Challenge } from "./records.js";
-type Action = Snapshot["actions"]["resend"];
+type Action = Snapshot["actions"]["verify"];
+type DeliveryAction = DeliverySnapshot["actions"]["submitCode"];
 // Allowed actions are available at the reader's server time, not the publication time.
 export const atServerTime = (snapshot: Snapshot, serverTime: string): Snapshot => {
-  const now = <A extends Action>(action: A): A =>
-    action.allowed ? { ...action, availableAt: serverTime } : action;
+  const now = availableNow(serverTime);
   const { actions } = snapshot;
   return {
     ...snapshot,
@@ -18,8 +18,10 @@ export const atServerTime = (snapshot: Snapshot, serverTime: string): Snapshot =
       verify: now(actions.verify),
       cancel: now(actions.cancel),
       resend: now(actions.resend),
-      next: now(actions.next),
-      select: now(actions.select),
+      select: {
+        ...now(actions.select),
+        choices: actions.select.choices.map((choice) => now(choice)),
+      },
     },
   };
 };
@@ -44,8 +46,8 @@ export const buildSnapshot = (
           time,
         )
       : undefined;
-    const { submitCode: _submit, close: _close, ...sendActions } = delivery.actions;
-    const translate = (action: DeliverySnapshot["actions"]["resend"]): Action => {
+    const { resend, select } = delivery.actions;
+    const translate = (action: DeliveryAction): Action => {
       const { reason } = action;
       if (!active || reason === "operation_unavailable" || reason === "code_required") return deny;
       if (action.allowed) return { allowed: true, availableAt: now };
@@ -82,9 +84,16 @@ export const buildSnapshot = (
           challenge.verification_state === "cancelled" || active
             ? { allowed: true, availableAt: now }
             : deny,
-        resend: translate(sendActions.resend),
-        next: translate(sendActions.next),
-        select: { ...translate(sendActions.select), choices: sendActions.select.choices },
+        resend: { ...translate(resend), target: active ? resend.target : null },
+        select: {
+          ...translate(select),
+          choices: select.choices.map(({ providerInstanceId, channel, label, ...action }) => ({
+            providerInstanceId,
+            channel,
+            label,
+            ...translate(action),
+          })),
+        },
       },
     } satisfies Snapshot;
   });

@@ -198,7 +198,6 @@ describe("independent durable external code delivery", () => {
     expect(prepared.body.actions).not.toHaveProperty("verify");
     expect(prepared.body.actions).toMatchObject({
       resend: { allowed: false, reason: "code_required" },
-      next: { allowed: false, reason: "code_required" },
       select: { allowed: false, reason: "code_required", choices: [] },
     });
     expect(await counts()).toMatchObject({ attempts: 0, sends: 0 });
@@ -263,7 +262,6 @@ describe("independent durable external code delivery", () => {
         state: terminal === "close" ? "closed" : "expired",
         actions: {
           resend: { allowed: false, reason: "operation_unavailable", availableAt: null },
-          next: { allowed: false, reason: "operation_unavailable", availableAt: null },
           select: {
             allowed: false,
             reason: "operation_unavailable",
@@ -626,6 +624,21 @@ describe("independent durable external code delivery", () => {
     await app().run(dispatch(app().configuration, payload));
     expect(sent).toHaveLength(0);
     expect(await counts()).toMatchObject({ sends: 1, secrets: 0, fingerprints: 0 });
+  });
+  it("forecasts and accepts closing an expired operation without reopening it", async () => {
+    const prepared = await prepare(),
+      operationId = prepared.body.operationId;
+    await Effect.runPromise(app().delivery.submitCode(submit(operationId)));
+    await runQueued();
+    await app().run(
+      app()
+        .pg`UPDATE otp_router.delivery_operations SET expires_at=clock_timestamp() WHERE id=${operationId}`,
+    );
+    const expired = (await Effect.runPromise(app().delivery.status("demo", operationId, "backend")))
+      .body;
+    expect(expired).toMatchObject({ state: "expired", actions: { close: { allowed: true } } });
+    const closed = await Effect.runPromise(app().delivery.close({ ...request({}), operationId }));
+    expect(closed).toMatchObject({ outcome: "completed", body: { state: "expired" } });
   });
   it("recovers overdue dispatches without their queue jobs and never repeats a send", async () => {
     const prepared = await prepare();

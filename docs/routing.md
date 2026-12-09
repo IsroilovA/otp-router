@@ -8,11 +8,11 @@ When the saved policy enables confirmed-failure fallback, confirmed rejection or
 
 Unknown acceptance, timeouts, programming defects, and interruption do not authorize fallback or another send. There are no timed fallbacks, automatic provider-send retries, or status polling. Disable retries in transports and provider SDKs as well.
 
-Provider eligibility includes saved revision validity, current account/instance lifecycle, policy/provider grant lifetimes, provider restrictions, remaining lifetime, and send budgets. Ordinary configuration edits preserve existing snapshots. Creation, next, and automatic fallback skip providers whose individual budgets or restrictions block sending; shared budget exhaustion blocks every provider. A generic HTTP error does not establish whether the provider accepted a request.
+Provider eligibility includes saved revision validity, current account/instance lifecycle, policy/provider grant lifetimes, provider restrictions, remaining lifetime, and send budgets. Ordinary configuration edits preserve existing snapshots. Creation, resend, and automatic fallback skip providers whose individual budgets or restrictions block sending; shared budget exhaustion blocks every provider. A generic HTTP error does not establish whether the provider accepted a request.
 
 ## User actions
 
-`resend` targets the current provider. `next` starts after its position. `select` chooses an allowed channel or instance when manual selection is enabled. A channel choice uses policy order among eligible instances with available quota.
+`resend` lets the router choose the target. After a failed or uncertain current attempt it prefers the next eligible provider after the current position, without wrapping; otherwise it prefers the current provider. When the preferred target is missing or blocked longer than the other, resend uses the other one. `select` chooses an allowed channel or instance when manual selection is enabled. A channel choice uses policy order among eligible instances with available quota.
 
 Every accepted user action creates a new provider attempt and routing revision, subject to its own [send authorization](authorization.md). It supersedes conflicting pending work. An in-flight message may still arrive. Reuse the original code, expiry, and guess count across every action.
 

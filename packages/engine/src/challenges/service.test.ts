@@ -87,8 +87,12 @@ it.effect("preserves domain rejection details and committed incorrect-code respo
             serverTime: "2026-09-20T10:01:00.000Z",
             actions: {
               verify: { allowed: false, reason: "challenge_unavailable", availableAt: null },
-              resend: { allowed: false, reason: "challenge_unavailable", availableAt: null },
-              next: { allowed: false, reason: "challenge_unavailable", availableAt: null },
+              resend: {
+                allowed: false,
+                reason: "challenge_unavailable",
+                availableAt: null,
+                target: null,
+              },
               cancel: { allowed: false, reason: "challenge_unavailable", availableAt: null },
               select: {
                 allowed: false,

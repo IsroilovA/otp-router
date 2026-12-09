@@ -44,6 +44,6 @@ export const cancelChallenge = (
           active: false,
           time,
         });
-      }).pipe(withChallengeSnapshot(config, locked.id, "cancel"));
+      }).pipe(withChallengeSnapshot(config, locked.id, (actions) => actions.cancel));
     }),
   );

@@ -25,8 +25,12 @@ const snapshot: ChallengeDecodeDto = {
   serverTime: "2026-09-29T09:55:00Z",
   actions: {
     verify: { allowed: true, availableAt: "2026-09-29T09:55:00Z" },
-    resend: { allowed: false, reason: "cooldown_active", availableAt: "2026-09-29T09:55:30Z" },
-    next: { allowed: false, reason: "no_next_provider", availableAt: null },
+    resend: {
+      allowed: false,
+      reason: "cooldown_active",
+      availableAt: "2026-09-29T09:55:30Z",
+      target: { providerInstanceId: "sms-main", channel: "sms", label: "SMS" },
+    },
     cancel: { allowed: true, availableAt: "2026-09-29T09:55:00Z" },
     select: { allowed: false, reason: "manual_selection_disabled", availableAt: null, choices: [] },
   },
@@ -201,8 +205,7 @@ describe("Promise HTTP client transport", () => {
     const denied = { allowed: false, reason: "challenge_unavailable", availableAt: null } as const;
     const locked = {
       verify: denied,
-      resend: denied,
-      next: denied,
+      resend: { ...denied, target: null },
       cancel: denied,
       select: { ...denied, choices: [] },
     };

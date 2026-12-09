@@ -10,7 +10,11 @@ import { findOperation } from "./store.js";
 // Apply only after project access and operation ownership checks pass. Republishing first
 // makes the embedded snapshot match the committed state and quotas behind the refusal.
 export const withOperationSnapshot =
-  (config: RuntimeConfiguration, operationId: string, action: keyof Snapshot["actions"]) =>
+  (
+    config: RuntimeConfiguration,
+    operationId: string,
+    requested: (actions: Snapshot["actions"]) => { readonly availableAt: string | null },
+  ) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
       Effect.catch((error) =>
@@ -23,7 +27,7 @@ export const withOperationSnapshot =
             new DomainError<ErrorCode, Snapshot>({
               code: error.code,
               snapshot: current,
-              ...retryHint(current.actions[action], current.serverTime),
+              ...retryHint(requested(current.actions), current.serverTime),
             }),
           );
         }),

@@ -34,6 +34,7 @@ import { snapshot } from "./publication.js";
 import { identity, replay, save } from "./idempotency.js";
 import { requestSend } from "./actions.js";
 import { withOperationSnapshot } from "./refusal.js";
+import { requestedForecast } from "./snapshot.js";
 import type { RuntimeConfiguration } from "../config/config.js";
 
 const prepare = (
@@ -92,14 +93,14 @@ type Mutation =
   | { readonly action: "deliver"; readonly request: typeof DeliverRequest.Type }
   | { readonly action: "close"; readonly request: typeof CloseRequest.Type };
 
-const actionName = (command: Mutation): keyof Snapshot["actions"] => {
+const requestedAction = (command: Mutation) => (actions: Snapshot["actions"]) => {
   switch (command.action) {
     case "submit":
-      return "submitCode";
+      return actions.submitCode;
     case "deliver":
-      return command.request.input.action;
+      return requestedForecast(actions, command.request.input);
     case "close":
-      return "close";
+      return actions.close;
   }
 };
 const mutate = (config: RuntimeConfiguration, command: Mutation) =>
@@ -153,7 +154,7 @@ const mutate = (config: RuntimeConfiguration, command: Mutation) =>
           time,
           ...(code === undefined ? {} : { code }),
         });
-      }).pipe(withOperationSnapshot(config, initial.id, actionName(command)));
+      }).pipe(withOperationSnapshot(config, initial.id, requestedAction(command)));
     }),
   );
 export const deliveryStatus = (config: RuntimeConfiguration, id: string) =>

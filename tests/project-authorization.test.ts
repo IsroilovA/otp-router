@@ -651,8 +651,7 @@ describe("project isolation and authorization", () => {
           submitCode: now(actions.submitCode),
           close: now(actions.close),
           resend: now(actions.resend),
-          next: now(actions.next),
-          select: now(actions.select),
+          select: { ...now(actions.select), choices: actions.select.choices.map(now) },
         },
       });
     } finally {

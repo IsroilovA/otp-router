@@ -5,6 +5,7 @@ import type { RuntimeConfiguration } from "../config/config.js";
 import { databaseTime } from "../database/transaction.js";
 import type { DeliveryInput } from "../delivery/input.js";
 import { requestSend } from "../delivery/actions.js";
+import { requestedForecast } from "../delivery/snapshot.js";
 import { type ChallengeMutation, SendResult } from "./contracts.js";
 import { operation, lockOperation, replay, saveResult } from "./idempotency.js";
 import { findChallenge, expire, requireActive } from "./store.js";
@@ -50,6 +51,10 @@ export const requestDelivery = (
           active: true,
           time,
         });
-      }).pipe(withChallengeSnapshot(config, initial.id, request.input.action));
+      }).pipe(
+        withChallengeSnapshot(config, initial.id, (actions) =>
+          requestedForecast(actions, request.input),
+        ),
+      );
     }),
   );

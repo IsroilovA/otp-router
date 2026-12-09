@@ -9,6 +9,7 @@ import {
   DeliveryInput,
   IntegrationReference,
 } from "../delivery/input.js";
+import { deliveryActions } from "../delivery/contracts.js";
 import type { Effect } from "effect";
 import { Context, Schema } from "effect";
 
@@ -34,7 +35,6 @@ export const DeniedReason = Schema.Literals([
   "cooldown_active",
   "rate_limited",
   "manual_selection_disabled",
-  "no_next_provider",
   "provider_unavailable",
   "delivery_unavailable",
 ]);
@@ -72,19 +72,8 @@ export const Snapshot = Schema.Struct({
   serverTime: Schema.String,
   actions: Schema.Struct({
     verify: Action,
-    resend: Action,
-    next: Action,
     cancel: Action,
-    select: Schema.Struct({
-      ...Action.fields,
-      choices: Schema.Array(
-        Schema.Struct({
-          providerInstanceId: Identifier,
-          channel: Identifier,
-          label: Schema.String,
-        }),
-      ),
-    }),
+    ...deliveryActions(Action.fields),
   }),
 });
 export type Snapshot = typeof Snapshot.Type;

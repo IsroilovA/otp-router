@@ -10,7 +10,7 @@ export const AttemptSnapshot = Schema.Struct({
   routingRevision: Schema.Int,
   providerInstanceId: Identifier,
   channel: Identifier,
-  reason: Schema.Literals(["initial", "fallback", "resend", "next", "select"]),
+  reason: Schema.Literals(["initial", "fallback", "resend", "select"]),
   createdAt: Schema.String,
   dispatchDeadline: Schema.String,
   dispatchCommittedAt: Schema.NullOr(Schema.String),

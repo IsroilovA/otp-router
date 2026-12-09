@@ -44,8 +44,6 @@ const deliveryRequest = <P>(
       switch (payload.action) {
         case "resend":
           return { ...common, payload };
-        case "next":
-          return { ...common, payload };
         case "select":
           return { ...common, payload };
       }

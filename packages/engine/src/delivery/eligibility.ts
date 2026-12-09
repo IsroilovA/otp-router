@@ -13,7 +13,7 @@ import { rows } from "../database/query.js";
 import type { RuntimeConfiguration } from "../config/config.js";
 import { type Choice } from "./input.js";
 import { DomainError } from "../errors.js";
-import type { Operation, SavedProvider } from "./records.js";
+import type { Attempt, Operation, SavedProvider } from "./records.js";
 
 export const intentEligible = (intentId: string) =>
   Effect.gen(function* () {
@@ -124,6 +124,21 @@ export const chooseAvailable = (available: readonly ProviderAvailability[]) =>
 
 export const nextProvider = (available: readonly ProviderAvailability[], position: number) =>
   chooseAvailable(available.filter((option) => option.position > position));
+
+// Resend prefers the next provider after failed or uncertain evidence and the current
+// provider otherwise; it uses the other target when the preferred one cannot send sooner.
+export const resendTarget = (
+  available: readonly ProviderAvailability[],
+  current: Pick<Attempt, "provider_instance_id" | "route_position" | "state">,
+) => {
+  const same = available.find(
+    ({ provider }) => provider.providerInstanceId === current.provider_instance_id,
+  );
+  const next = nextProvider(available, current.route_position);
+  const ordered =
+    current.state === "failed" || current.state === "uncertain" ? [next, same] : [same, next];
+  return chooseAvailable(ordered.filter((option) => option !== undefined));
+};
 
 export const resolveChoice = (
   snapshot: Pick<Operation["snapshot"], "manualSelectionEnabled">,
