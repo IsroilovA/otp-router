@@ -25,6 +25,7 @@ import {
   type RoutingSelector,
 } from "../packages/engine/src/config/config.js";
 import { rows, single } from "../packages/engine/src/database/query.js";
+import type { DeliveryInput } from "../packages/engine/src/delivery/input.js";
 import { ingestEvents } from "../packages/engine/src/delivery/callbacks.js";
 import { requestDelivery } from "../packages/engine/src/challenges/deliver.js";
 import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
@@ -1966,6 +1967,85 @@ describe("PostgreSQL integration", () => {
         },
       },
     });
+  });
+
+  it("forecasts and sends to a later provider when the sooner one cannot fit its window", async () => {
+    const harness = currentRuntime();
+    const providerInstanceIds = ["fake-primary", "fake-secondary", "fake-tertiary"];
+    await updatePolicy({ providerInstanceIds, manualProviderIds: providerInstanceIds });
+    await updateInstance("fake-secondary", { sendTimeoutMs: 60_000 });
+    await updateInstance("fake-tertiary", { sendTimeoutMs: 1_000 });
+    const challengeId = challengeIdFrom(await create("window-feasible-target"));
+    await dispatchNext();
+    const { operation_id: operation } = await harness.run(
+      single(
+        Schema.Struct({ operation_id: Schema.String }),
+        harness.pg`SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId}`,
+      ),
+    );
+    // The secondary fits now but no longer once its restriction ends; the tertiary still fits.
+    await harness.run(
+      harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second', expires_at = clock_timestamp() + interval '100 seconds' WHERE id = ${operation}`,
+    );
+    const soon = new Date(Date.now() + 60_000).toISOString();
+    const later = new Date(Date.now() + 90_000).toISOString();
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES ('fake-primary','2099-01-01T00:00:00Z'),('fake-secondary',${soon}),('fake-tertiary',${later})`,
+    );
+    await ageAdmission(harness);
+    const deliver = (key: string, input: DeliveryInput) =>
+      Effect.runPromise(
+        Effect.result(
+          harness.router.deliver({
+            principalId: "backend",
+            projectId: "demo",
+            key,
+            challengeId,
+            requestId: randomUUID(),
+            input,
+          }),
+        ),
+      );
+    const forecast = { allowed: false, reason: "rate_limited", availableAt: later };
+    expect(await deliver("resend-window", { action: "resend" })).toMatchObject({
+      _tag: "Failure",
+      failure: {
+        code: "rate_limited",
+        retryAt: later,
+        snapshot: {
+          actions: {
+            resend: { ...forecast, target: { providerInstanceId: "fake-tertiary" } },
+            select: {
+              ...forecast,
+              choices: [
+                { providerInstanceId: "fake-primary", availableAt: null },
+                { providerInstanceId: "fake-secondary", availableAt: null },
+                { providerInstanceId: "fake-tertiary", availableAt: later },
+              ],
+            },
+          },
+        },
+      },
+    });
+    expect(
+      await deliver("select-window", {
+        action: "select",
+        choice: { type: "channel", channel: "sms" },
+      }),
+    ).toMatchObject({ _tag: "Failure", failure: { code: "rate_limited", retryAt: later } });
+    // At the forecast time the secondary restriction has ended but its window no longer fits.
+    await harness.run(
+      harness.pg`UPDATE otp_router.provider_restrictions SET retry_at = clock_timestamp() - interval '1 second' WHERE provider_instance_id <> 'fake-primary'`,
+    );
+    await harness.run(
+      harness.pg`UPDATE otp_router.delivery_operations SET expires_at = clock_timestamp() + interval '40 seconds' WHERE id = ${operation}`,
+    );
+    expect(await deliver("resend-at-forecast", { action: "resend" })).toMatchObject({
+      _tag: "Success",
+    });
+    await dispatchNext();
+    expect(secondary.sends).toHaveLength(0);
+    expect(tertiary.sends).toHaveLength(1);
   });
 
   it("falls through after a definitive provider configuration rejection", async () => {

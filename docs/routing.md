@@ -12,7 +12,7 @@ Provider eligibility includes saved revision validity, current account/instance 
 
 ## User actions
 
-`resend` lets the router choose the target. After a failed or uncertain current attempt it prefers the next eligible provider after the current position, without wrapping; otherwise it prefers the current provider. When the preferred target is missing or blocked longer than the other, resend uses the other one. `select` chooses an allowed channel or instance when manual selection is enabled. A channel choice uses policy order among eligible instances with available quota.
+`resend` lets the router choose the target. After a failed or uncertain current attempt it prefers the next eligible provider after the current position, without wrapping; otherwise it prefers the current provider. When the preferred target is missing, blocked longer than the other, or unable to fit its request timeout and minimum delivery window once it becomes available, resend uses the other one. `select` chooses an allowed channel or instance when manual selection is enabled. A channel choice uses policy order among eligible instances with available quota; when none can send now, it uses the soonest one whose window still fits.
 
 Every accepted user action creates a new provider attempt and routing revision, subject to its own [send authorization](authorization.md). It supersedes conflicting pending work. An in-flight message may still arrive. Reuse the original code, expiry, and guess count across every action.
 

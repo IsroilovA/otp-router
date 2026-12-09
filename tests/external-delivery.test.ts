@@ -472,6 +472,67 @@ describe("independent durable external code delivery", () => {
     ).toMatchObject({ _tag: "Failure", failure: { code: "operation_unavailable" } });
     expect(await counts()).toMatchObject({ secrets: 0, fingerprints: 0, sends: 2 });
   });
+  it.each(["disable", "revoke"] as const)(
+    "forecasts every code and send action as unavailable after policy %s",
+    async (change) => {
+      const prepared = (await prepare()).body.operationId;
+      await app().run(
+        app()
+          .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+      );
+      const active = (await prepare()).body.operationId;
+      await Effect.runPromise(app().delivery.submitCode(submit(active)));
+      await runQueued();
+      const policy = await Effect.runPromise(app().runtime.get("admin", "policy", "external"));
+      await Effect.runPromise(
+        app().runtime.mutate({
+          actorId: "admin",
+          key: randomUUID(),
+          command:
+            change === "disable"
+              ? {
+                  action: "lifecycle",
+                  kind: "policy",
+                  id: "external",
+                  expectedRevision: policy.revision,
+                  state: "disabled",
+                }
+              : {
+                  action: "revoke",
+                  kind: "policy",
+                  id: "external",
+                  projectId: "demo",
+                  expectedRevision: policy.revision,
+                },
+        }),
+      );
+      const unavailable = { allowed: false, reason: "delivery_unavailable", availableAt: null };
+      const refusedSubmit = await Effect.runPromise(
+        app().delivery.submitCode(submit(prepared)).pipe(Effect.flip),
+      );
+      expect(refusedSubmit).toMatchObject({
+        code: "delivery_unavailable",
+        snapshot: { state: "prepared", actions: { submitCode: unavailable } },
+      });
+      expect(refusedSubmit.retryAt).toBeUndefined();
+      for (const input of [
+        { action: "resend" },
+        { action: "select", choice: { type: "provider", providerInstanceId: "fake" } },
+      ] as const) {
+        const refused = await Effect.runPromise(
+          app()
+            .delivery.deliver({ ...request(input), operationId: active })
+            .pipe(Effect.flip),
+        );
+        expect(refused).toMatchObject({
+          code: "delivery_unavailable",
+          snapshot: { actions: { resend: unavailable, select: unavailable } },
+        });
+        expect(refused.retryAt).toBeUndefined();
+      }
+      expect(sent).toHaveLength(1);
+    },
+  );
   it("forecasts no send time once the target cannot fit its delivery window", async () => {
     const operationId = (await prepare()).body.operationId;
     await Effect.runPromise(app().delivery.submitCode(submit(operationId)));

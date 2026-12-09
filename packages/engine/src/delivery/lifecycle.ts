@@ -60,6 +60,7 @@ export const admitOperation = (
         },
         time,
       ),
+      { earliest: time, expiresAt: deadline },
     );
     const id = randomUUID();
     const sql = yield* PgClient.PgClient;

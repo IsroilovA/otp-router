@@ -9,6 +9,7 @@ import { DomainError } from "../errors.js";
 import { enqueueDelivery } from "../queue/jobs.js";
 import type { Operation, Attempt } from "./records.js";
 import { attemptReference } from "./correlation.js";
+import { policyUsable } from "./eligibility.js";
 
 // Authorize and record a user send before the caller mutates the operation, so a refusal
 // leaves no partial transition behind even when the surrounding transaction commits it.
@@ -20,16 +21,12 @@ export const createIntent = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const access = yield* requireAccess(operation.project_id, authority.principalId, true);
+    if (!(yield* policyUsable(operation)))
+      return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
     const snapshot = yield* captureAuthority(
       operation.project_id,
       operation.policy_id,
       operation.snapshot.providers.map((step) => step.providerInstanceId),
-    ).pipe(
-      // A policy disabled or revoked after admission leaves no eligible route for this subject.
-      Effect.catchIf(
-        (error) => error instanceof DomainError && error.code === "policy_not_allowed",
-        () => Effect.fail(new DomainError({ code: "delivery_unavailable" })),
-      ),
     );
     const id = randomUUID();
     yield* sql`INSERT INTO otp_router.send_intents(id,operation_id,project_id,principal_grant_id,project_send_epoch,action,created_at,authority) VALUES (${id},${operation.id},${operation.project_id},${access.grantId},${access.project.send_epoch},${action},${authority.time},${JSON.stringify(snapshot)}::jsonb)`;
