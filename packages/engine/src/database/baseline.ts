@@ -3,7 +3,7 @@ import { Data, Effect, Layer, Schema } from "effect";
 import { single } from "./query.js";
 import { createSchema } from "./schema.js";
 
-const baseline = "runtime-model-v5";
+const baseline = "runtime-model-v6";
 
 export class SchemaCompatibilityError extends Data.TaggedError("SchemaCompatibilityError")<{}> {}
 

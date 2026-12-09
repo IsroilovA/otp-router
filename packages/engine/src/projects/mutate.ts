@@ -84,7 +84,7 @@ const changeProject = (
       case "revoke": {
         const grant = before.grants.find((value) => value.principalId === command.principalId);
         if (grant === undefined) return undefined;
-        yield* sql`UPDATE otp_router.project_principal_grants SET revoked_at = clock_timestamp() WHERE id = ${grant.id} AND revoked_at IS NULL`;
+        yield* sql`UPDATE otp_router.project_principal_grants SET revoked_at = otp_router.now() WHERE id = ${grant.id} AND revoked_at IS NULL`;
         return {
           action: "revoke",
           grantId: grant.id,
@@ -128,7 +128,7 @@ export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminR
         yield* assertCapabilities(config);
         yield* lockProject(projectId, true);
         yield* sql`SELECT pg_advisory_xact_lock(hashtextextended(${canonical(["admin", actorId, key])},0))`;
-        yield* sql`DELETE FROM otp_router.admin_request_receipts WHERE actor_id = ${actorId} AND key = ${key} AND retain_until <= clock_timestamp()`;
+        yield* sql`DELETE FROM otp_router.admin_request_receipts WHERE actor_id = ${actorId} AND key = ${key} AND retain_until <= otp_router.now()`;
         const receipt = (yield* rows(
           Schema.Struct({
             fingerprint: Schema.String,
@@ -170,7 +170,7 @@ export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminR
           body,
           replayed: false,
         };
-        yield* sql`INSERT INTO otp_router.admin_request_receipts(actor_id,key,fingerprint,response,project_id,event_id,retain_until) VALUES (${actorId},${key},${fingerprint},${JSON.stringify(response)}::jsonb,${projectId},${eventId},${command.action === "create" ? sql`NULL` : sql`clock_timestamp() + interval '7 days'`})`;
+        yield* sql`INSERT INTO otp_router.admin_request_receipts(actor_id,key,fingerprint,response,project_id,event_id,retain_until) VALUES (${actorId},${key},${fingerprint},${JSON.stringify(response)}::jsonb,${projectId},${eventId},${command.action === "create" ? sql`NULL` : sql`otp_router.now() + interval '7 days'`})`;
         return response;
       }),
     );

@@ -26,10 +26,10 @@ const claim = (id: string) =>
         sql`
     WITH claimed AS (
       UPDATE otp_router.notifications SET state = 'delivering', attempts = attempts + 1,
-        lease_until = clock_timestamp() + interval '30 seconds'
+        lease_until = otp_router.now() + interval '30 seconds'
       WHERE event_id = ${id} AND attempts < ${attemptLimit}
-        AND ((state = 'pending' AND next_attempt_at <= clock_timestamp())
-          OR (state = 'delivering' AND lease_until <= clock_timestamp()))
+        AND ((state = 'pending' AND next_attempt_at <= otp_router.now())
+          OR (state = 'delivering' AND lease_until <= otp_router.now()))
       RETURNING event_id,attempts
     ) SELECT e.body,c.attempts FROM claimed c JOIN otp_router.events e ON e.id = c.event_id
   `,
@@ -90,10 +90,10 @@ export const notifyEvent = (config: RuntimeConfiguration, id: string) =>
 export const recoverNotifications = transaction(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`UPDATE otp_router.notifications SET state = 'failed', lease_until = NULL, last_failure = 'worker_recovery' WHERE state = 'delivering' AND lease_until <= clock_timestamp() AND attempts >= ${attemptLimit}`;
+    yield* sql`UPDATE otp_router.notifications SET state = 'failed', lease_until = NULL, last_failure = 'worker_recovery' WHERE state = 'delivering' AND lease_until <= otp_router.now() AND attempts >= ${attemptLimit}`;
     const due = yield* rows(
       Schema.Struct({ event_id: Schema.String }),
-      sql`SELECT event_id FROM otp_router.notifications WHERE (state = 'pending' AND next_attempt_at <= clock_timestamp()) OR (state = 'delivering' AND lease_until <= clock_timestamp()) ORDER BY next_attempt_at LIMIT 1000`,
+      sql`SELECT event_id FROM otp_router.notifications WHERE (state = 'pending' AND next_attempt_at <= otp_router.now()) OR (state = 'delivering' AND lease_until <= otp_router.now()) ORDER BY next_attempt_at LIMIT 1000`,
     );
     for (const row of due) yield* enqueueNotification(row.event_id, yield* databaseTime);
   }),
@@ -104,7 +104,7 @@ export const replayNotification = (id: string) =>
       const sql = yield* SqlClient.SqlClient;
       const found = yield* rows(
         Schema.Struct({ event_id: Schema.String }),
-        sql`UPDATE otp_router.notifications SET state = 'pending', attempts = 0, lease_until = NULL, next_attempt_at = clock_timestamp() WHERE event_id = ${id} AND state = 'failed' RETURNING event_id`,
+        sql`UPDATE otp_router.notifications SET state = 'pending', attempts = 0, lease_until = NULL, next_attempt_at = otp_router.now() WHERE event_id = ${id} AND state = 'failed' RETURNING event_id`,
       );
       if (found.length !== 0) yield* enqueueNotification(id, yield* databaseTime);
       return found.length !== 0;

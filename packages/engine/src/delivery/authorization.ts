@@ -203,7 +203,7 @@ export const recoverAuthorizations = (config: RuntimeConfiguration) =>
       const sql = yield* SqlClient.SqlClient;
       const due = yield* rows(
         Schema.Struct({ id: Schema.String, routing_revision: Schema.Int }),
-        sql`SELECT a.id,a.routing_revision FROM otp_router.delivery_attempts a JOIN otp_router.delivery_operations o ON o.id = a.operation_id WHERE a.state = 'pending' AND o.authorization_required AND o.state = 'active' AND (a.authorization_retry_at IS NULL OR a.authorization_retry_at <= clock_timestamp()) AND (a.authorization_lease_until IS NULL OR a.authorization_lease_until <= clock_timestamp()) ORDER BY a.created_at LIMIT 1000`,
+        sql`SELECT a.id,a.routing_revision FROM otp_router.delivery_attempts a JOIN otp_router.delivery_operations o ON o.id = a.operation_id WHERE a.state = 'pending' AND o.authorization_required AND o.state = 'active' AND (a.authorization_retry_at IS NULL OR a.authorization_retry_at <= otp_router.now()) AND (a.authorization_lease_until IS NULL OR a.authorization_lease_until <= otp_router.now()) ORDER BY a.created_at LIMIT 1000`,
       );
       for (const attempt of due)
         yield* enqueueDelivery({

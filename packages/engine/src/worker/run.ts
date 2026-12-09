@@ -1,22 +1,11 @@
 import { recoverAuthorizations } from "../delivery/authorization.js";
 import { Effect, Schema } from "effect";
 import { RouterConfig } from "../config/runtime.js";
-import { dispatch } from "../delivery/dispatch.js";
 import { recoverDispatches } from "../delivery/recovery.js";
-import { deliveryStatus } from "../delivery/service.js";
-import { cleanup } from "../maintenance.js";
-import { notifyEvent, recoverNotifications } from "../notifications/send.js";
+import { recoverNotifications } from "../notifications/send.js";
 import { Queue } from "../queue/client.js";
-import {
-  cleanupQueue,
-  DeliveryJob,
-  deliveryQueue,
-  ExpiryJob,
-  expiryQueue,
-  NotificationJob,
-  notificationQueue,
-} from "../queue/contracts.js";
-import { observeJob } from "./diagnostics.js";
+import { cleanupQueue, deliveryQueue, expiryQueue, notificationQueue } from "../queue/contracts.js";
+import { jobHandlers, maintain } from "./handlers.js";
 
 export const WorkerSettings = Schema.Struct({
   concurrency: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })),
@@ -27,42 +16,26 @@ export const startWorkers = (options: typeof WorkerSettings.Type) =>
     const settings = yield* Schema.decodeUnknownEffect(WorkerSettings)(options);
     const queue = yield* Queue;
     const config = yield* RouterConfig;
+    const handlers = jobHandlers(config);
     const consumers = yield* queue.openConsumers(settings.shutdownGraceMs);
     yield* consumers.register(
       { queue: deliveryQueue, concurrency: settings.concurrency, pollingIntervalSeconds: 0.5 },
-      (job) =>
-        Schema.decodeUnknownEffect(DeliveryJob)(job.data, { onExcessProperty: "error" }).pipe(
-          Effect.flatMap((payload) => dispatch(config, payload)),
-          (effect) => observeJob(effect, { queue: deliveryQueue, jobId: job.id }),
-        ),
+      handlers[deliveryQueue],
     );
     yield* consumers.register(
       { queue: cleanupQueue, concurrency: 1, pollingIntervalSeconds: 1 },
-      (job) =>
-        observeJob(cleanup(config).pipe(Effect.andThen(recoverNotifications)), {
-          queue: cleanupQueue,
-          jobId: job.id,
-        }),
+      handlers[cleanupQueue],
     );
     yield* recoverDispatches(config);
     yield* recoverAuthorizations(config);
     yield* recoverNotifications;
     yield* consumers.register(
       { queue: notificationQueue, concurrency: settings.concurrency, pollingIntervalSeconds: 0.5 },
-      (job) =>
-        Schema.decodeUnknownEffect(NotificationJob)(job.data).pipe(
-          Effect.flatMap(({ eventId }) => notifyEvent(config, eventId)),
-          (effect) => observeJob(effect, { queue: notificationQueue, jobId: job.id }),
-        ),
+      handlers[notificationQueue],
     );
     yield* consumers.register(
       { queue: expiryQueue, concurrency: 1, pollingIntervalSeconds: 0.5 },
-      (job) =>
-        Schema.decodeUnknownEffect(ExpiryJob)(job.data).pipe(
-          Effect.flatMap(({ operationId }) => deliveryStatus(config, operationId)),
-          Effect.asVoid,
-          (effect) => observeJob(effect, { queue: expiryQueue, jobId: job.id }),
-        ),
+      handlers[expiryQueue],
     );
     yield* consumers.scheduleCleanup;
     yield* consumers.ready;
@@ -71,4 +44,31 @@ export const startWorkers = (options: typeof WorkerSettings.Type) =>
       interrupt: consumers.interrupt,
       stopClaims: consumers.stopClaims,
     };
+  });
+
+// Runs due jobs on the calling fiber until none remain, for embeddings without background workers.
+// Each job completes, or fails into pg-boss retry so its retry delay applies; a job scheduled for
+// later, including a retry, waits for a later drain. `maintenance` runs the scheduled cleanup once
+// first, in place of the cron job, so recovered work is drained in the same call.
+export const drainJobs = (options: { readonly maintenance?: boolean } = {}) =>
+  Effect.gen(function* () {
+    const queue = yield* Queue;
+    const config = yield* RouterConfig;
+    const handlers = jobHandlers(config);
+    if (options.maintenance === true) yield* maintain(config);
+    const total = { processed: 0, failed: 0 };
+    for (;;) {
+      const passes = [
+        yield* queue.runDue(deliveryQueue, handlers[deliveryQueue]),
+        yield* queue.runDue(notificationQueue, handlers[notificationQueue]),
+        yield* queue.runDue(expiryQueue, handlers[expiryQueue]),
+        yield* queue.runDue(cleanupQueue, handlers[cleanupQueue]),
+      ];
+      // Handlers enqueue work on other queues, so repeat until a whole pass finds nothing due.
+      if (passes.every((pass) => pass.processed === 0)) return total;
+      for (const pass of passes) {
+        total.processed += pass.processed;
+        total.failed += pass.failed;
+      }
+    }
   });

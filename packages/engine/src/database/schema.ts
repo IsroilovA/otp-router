@@ -5,6 +5,11 @@ import { Effect } from "effect";
 export const createSchema = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`CREATE SCHEMA otp_router`;
+  // Every router statement and column default reads time through this function, never through
+  // clock_timestamp() or now() directly. An embedding that needs controlled time replaces only the
+  // body with CREATE OR REPLACE FUNCTION; pg-boss reads its own pgboss.job_now() separately.
+  yield* sql`CREATE FUNCTION otp_router.now() RETURNS timestamptz LANGUAGE sql VOLATILE PARALLEL SAFE
+    AS $$ SELECT clock_timestamp() $$`;
   yield* sql`CREATE FUNCTION otp_router.reject_identity_change() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN RAISE EXCEPTION 'Saved identity is immutable' USING ERRCODE = '23514'; END
   $$`;
@@ -13,25 +18,25 @@ export const createSchema = Effect.gen(function* () {
     id text PRIMARY KEY, state text NOT NULL CHECK (state IN ('active','suspended','retired')),
     revision integer NOT NULL CHECK (revision > 0), send_epoch integer NOT NULL DEFAULT 1 CHECK (send_epoch > 0),
     authorization_required boolean NOT NULL, send_limit_15m integer NOT NULL CHECK (send_limit_15m > 0),
-    send_limit_24h integer NOT NULL CHECK (send_limit_24h > 0), created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+    send_limit_24h integer NOT NULL CHECK (send_limit_24h > 0), created_at timestamptz NOT NULL DEFAULT otp_router.now()
   )`;
   yield* sql`CREATE TABLE otp_router.project_principal_grants (
     id uuid PRIMARY KEY, project_id text NOT NULL REFERENCES otp_router.projects(id), principal_id text NOT NULL,
-    granted_at timestamptz NOT NULL DEFAULT clock_timestamp(), revoked_at timestamptz,
+    granted_at timestamptz NOT NULL DEFAULT otp_router.now(), revoked_at timestamptz,
     CHECK (revoked_at IS NULL OR revoked_at >= granted_at), UNIQUE(id,project_id)
   )`;
   yield* sql`CREATE UNIQUE INDEX active_grant ON otp_router.project_principal_grants(project_id,principal_id) WHERE revoked_at IS NULL`;
   yield* sql`CREATE TABLE otp_router.project_admin_events (
     id uuid PRIMARY KEY, project_id text NOT NULL REFERENCES otp_router.projects(id), actor_id text NOT NULL,
     action text NOT NULL CHECK (action IN ('create','update','suspend','reactivate','retire','grant','revoke')),
-    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(), revision integer NOT NULL CHECK (revision > 0),
+    occurred_at timestamptz NOT NULL DEFAULT otp_router.now(), revision integer NOT NULL CHECK (revision > 0),
     details jsonb NOT NULL, UNIQUE(project_id,revision)
   )`;
   yield* sql`CREATE TABLE otp_router.admin_request_receipts (
     actor_id text NOT NULL, key text NOT NULL, fingerprint text NOT NULL,
     response jsonb NOT NULL, project_id text NOT NULL REFERENCES otp_router.projects(id),
     event_id uuid REFERENCES otp_router.project_admin_events(id),
-    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), retain_until timestamptz,
+    created_at timestamptz NOT NULL DEFAULT otp_router.now(), retain_until timestamptz,
     PRIMARY KEY (actor_id,key), CHECK (retain_until IS NULL OR retain_until > created_at)
   )`;
   yield* sql`CREATE INDEX admin_receipts_expiry ON otp_router.admin_request_receipts(retain_until) WHERE retain_until IS NOT NULL`;
@@ -45,7 +50,7 @@ export const createSchema = Effect.gen(function* () {
     FOREIGN KEY(policy_id,policy_revision) REFERENCES otp_router.policy_revisions(policy_id,revision),
     authorization_required boolean NOT NULL,
     state text NOT NULL CHECK (state IN ('prepared','active','closed','expired')),
-    created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, terminal_at timestamptz, history_updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    created_at timestamptz NOT NULL, expires_at timestamptz NOT NULL, terminal_at timestamptz, history_updated_at timestamptz NOT NULL DEFAULT otp_router.now(),
     public_revision integer NOT NULL DEFAULT 0 CHECK (public_revision >= 0), public_snapshot jsonb,
     processing_started boolean NOT NULL DEFAULT false,
     routing_revision integer NOT NULL DEFAULT 1 CHECK (routing_revision > 0),
@@ -129,8 +134,8 @@ export const createSchema = Effect.gen(function* () {
     FOREIGN KEY(operation_id,project_id) REFERENCES otp_router.delivery_operations(id,project_id) ON DELETE CASCADE,
     FOREIGN KEY(principal_grant_id,project_id) REFERENCES otp_router.project_principal_grants(id,project_id),
     project_send_epoch integer NOT NULL CHECK (project_send_epoch > 0), authority jsonb NOT NULL,
-    action text NOT NULL CHECK (action IN ('initial','resend','next','select')),
-    created_at timestamptz NOT NULL DEFAULT clock_timestamp(), UNIQUE(operation_id,id)
+    action text NOT NULL CHECK (action IN ('initial','resend','select')),
+    created_at timestamptz NOT NULL DEFAULT otp_router.now(), UNIQUE(operation_id,id)
   )`;
   yield* sql`CREATE INDEX intents_grant ON otp_router.send_intents(principal_grant_id)`;
   yield* sql`CREATE TABLE otp_router.delivery_attempts (
@@ -140,7 +145,7 @@ export const createSchema = Effect.gen(function* () {
     FOREIGN KEY (operation_id,intent_id) REFERENCES otp_router.send_intents(operation_id,id),
     route_position integer NOT NULL CHECK (route_position >= 0),
     routing_revision integer NOT NULL CHECK (routing_revision > 0),
-    reason text NOT NULL CHECK (reason IN ('initial','fallback','resend','next','select')),
+    reason text NOT NULL CHECK (reason IN ('initial','fallback','resend','select')),
     revision integer NOT NULL DEFAULT 0 CHECK (revision >= 0), public_snapshot jsonb, creation_sequence bigint,
     created_at timestamptz NOT NULL,
     state text NOT NULL CHECK (state IN ('pending','dispatching','accepted','delivered','failed','uncertain','suppressed')),

@@ -18,7 +18,7 @@ const cleanupBatch = (config: RuntimeConfiguration) =>
       const sql = yield* SqlClient.SqlClient;
       const expired = yield* rows(
         Schema.Struct({ id: Schema.String }),
-        sql`SELECT id FROM otp_router.delivery_operations WHERE state IN ('prepared','active') AND expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED`,
+        sql`SELECT id FROM otp_router.delivery_operations WHERE state IN ('prepared','active') AND expires_at <= otp_router.now() ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED`,
       );
       for (const row of expired)
         yield* terminate(yield* findOperation(row.id), "expired", yield* databaseTime);
