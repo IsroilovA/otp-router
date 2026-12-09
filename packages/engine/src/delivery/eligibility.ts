@@ -36,6 +36,17 @@ export const intentEligible = (intentId: string) =>
     return result[0]?.eligible === true;
   });
 
+// A disabled, unassigned, or invalidated policy leaves no route for a new code or send.
+export const policyUsable = (operation: Pick<Operation, "snapshot" | "project_id">) =>
+  Effect.gen(function* () {
+    const policy = yield* resource("policy", operation.snapshot.policyId);
+    return (
+      policy.state === "enabled" &&
+      (yield* activeGrant(operation.project_id, "policy", policy.id)) !== undefined &&
+      (yield* revisionValid("policy", policy.id, operation.snapshot.policyRevision))
+    );
+  });
+
 export interface ProviderAvailability {
   readonly provider: SavedProvider;
   readonly position: number;
@@ -53,13 +64,7 @@ export const availableProviders = (
       Schema.Struct({ provider_instance_id: Schema.String, retry_at: Schema.Date }),
       sql`SELECT provider_instance_id,retry_at FROM otp_router.provider_restrictions WHERE retry_at > ${time}`,
     );
-    const policy = yield* resource("policy", operation.snapshot.policyId);
-    if (
-      policy.state !== "enabled" ||
-      (yield* activeGrant(operation.project_id, "policy", policy.id)) === undefined ||
-      !(yield* revisionValid("policy", policy.id, operation.snapshot.policyRevision))
-    )
-      return [];
+    if (!(yield* policyUsable(operation))) return [];
     const authority = intentId === undefined ? undefined : yield* intentRuntimeAuthority(intentId);
     const candidates = [];
     for (const [position, provider] of operation.snapshot.providers.entries()) {
@@ -118,32 +123,68 @@ export const availableProviders = (
     return candidates;
   });
 
-export const chooseAvailable = (available: readonly ProviderAvailability[]) =>
-  available.find((option) => option.retryAt === undefined) ??
-  available.toSorted((a, b) => (a.retryAt ?? "").localeCompare(b.retryAt ?? ""))[0];
+// Options are ranked for a send no earlier than `earliest` (now or a user cooldown end) that
+// must finish before `expiresAt`.
+export interface SendWindow {
+  readonly earliest: Date;
+  readonly expiresAt: Date;
+}
+export const userSendWindow = (
+  operation: Pick<Operation, "expires_at" | "next_user_send_at">,
+  time: Date,
+): SendWindow => ({
+  earliest: new Date(Math.max(time.getTime(), operation.next_user_send_at.getTime())),
+  expiresAt: operation.expires_at,
+});
 
-export const nextProvider = (available: readonly ProviderAvailability[], position: number) =>
-  chooseAvailable(available.filter((option) => option.position > position));
+// Choose the option that can send soonest, keeping route order among equal times. Options
+// whose delivery window no longer fits when they become available rank after all others.
+export const chooseAvailable = (available: readonly ProviderAvailability[], window: SendWindow) =>
+  available
+    .map((option) => {
+      const at = Math.max(
+        window.earliest.getTime(),
+        option.retryAt === undefined ? 0 : Date.parse(option.retryAt),
+      );
+      const fits = deliveryWindowFits(option.provider, window.expiresAt.getTime() - at);
+      return { option, at, fits };
+    })
+    .toSorted((a, b) => (a.fits === b.fits ? a.at - b.at : a.fits ? -1 : 1))[0]?.option;
+
+export const nextProvider = (
+  available: readonly ProviderAvailability[],
+  position: number,
+  window: SendWindow,
+) =>
+  chooseAvailable(
+    available.filter((option) => option.position > position),
+    window,
+  );
 
 // Resend prefers the next provider after failed or uncertain evidence and the current
 // provider otherwise; it uses the other target when the preferred one cannot send sooner.
 export const resendTarget = (
   available: readonly ProviderAvailability[],
   current: Pick<Attempt, "provider_instance_id" | "route_position" | "state">,
+  window: SendWindow,
 ) => {
   const same = available.find(
     ({ provider }) => provider.providerInstanceId === current.provider_instance_id,
   );
-  const next = nextProvider(available, current.route_position);
+  const next = nextProvider(available, current.route_position, window);
   const ordered =
     current.state === "failed" || current.state === "uncertain" ? [next, same] : [same, next];
-  return chooseAvailable(ordered.filter((option) => option !== undefined));
+  return chooseAvailable(
+    ordered.filter((option) => option !== undefined),
+    window,
+  );
 };
 
 export const resolveChoice = (
   snapshot: Pick<Operation["snapshot"], "manualSelectionEnabled">,
   choice: Choice | undefined,
   available: readonly ProviderAvailability[],
+  window: SendWindow,
 ) => {
   if (choice !== undefined && !snapshot.manualSelectionEnabled)
     return Effect.fail(new DomainError({ code: "delivery_option_not_allowed" }));
@@ -157,7 +198,7 @@ export const resolveChoice = (
               ? provider.channel === choice.channel
               : provider.providerInstanceId === choice.providerInstanceId),
         );
-  const selected = chooseAvailable(candidates);
+  const selected = chooseAvailable(candidates, window);
   return selected === undefined
     ? Effect.fail(
         new DomainError({

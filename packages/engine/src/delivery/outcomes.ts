@@ -52,6 +52,7 @@ export const mergeLockedOutcome = (
       const next = nextProvider(
         yield* availableProviders(config, operation, time, delivery.intent_id),
         delivery.route_position,
+        { earliest: time, expiresAt: operation.expires_at },
       );
       if (
         next !== undefined &&

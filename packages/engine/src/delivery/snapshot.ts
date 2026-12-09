@@ -6,8 +6,10 @@ import type { RuntimeConfiguration } from "../config/config.js";
 import {
   availableProviders,
   chooseAvailable,
+  policyUsable,
   resendTarget,
   userSendBlock,
+  userSendWindow,
   withAdmissionCooldown,
   type ProviderAvailability,
 } from "./eligibility.js";
@@ -118,7 +120,8 @@ const deliveryActions = (
   },
 ) => {
   const { options, stopped, time } = availability;
-  const common = stopped ? deny("delivery_unavailable") : activeAction(operation, time);
+  const active = activeAction(operation, time);
+  const common = active.allowed && stopped ? deny("delivery_unavailable") : active;
   const send = (option: ProviderAvailability | undefined) =>
     !common.allowed
       ? common
@@ -129,12 +132,13 @@ const deliveryActions = (
     common.allowed && !operation.snapshot.manualSelectionEnabled
       ? deny("manual_selection_disabled")
       : send(option);
-  const target = common.allowed ? resendTarget(options, delivery) : undefined;
+  const window = userSendWindow(operation, time);
+  const target = common.allowed ? resendTarget(options, delivery, window) : undefined;
   const manual = options.filter((option) => option.provider.manualSelectionAllowed);
   return {
     resend: { ...send(target), target: target === undefined ? null : describe(target) },
     select: {
-      ...select(chooseAvailable(manual)),
+      ...select(chooseAvailable(manual, window)),
       choices: manual.map((option) => ({ ...describe(option), ...select(option) })),
     },
   };
@@ -145,8 +149,10 @@ export const buildSnapshot = (config: RuntimeConfiguration, operation: Operation
       operation.current_attempt_id === null
         ? undefined
         : yield* findAttempt(operation.current_attempt_id);
-    if (delivery === undefined) return preparedSnapshot(operation, time);
-    const stopped = operation.recipient_invalid;
+    // Code submission and every send need the policy that admitted the operation.
+    const usable = yield* policyUsable(operation);
+    if (delivery === undefined) return preparedSnapshot(operation, time, usable);
+    const stopped = operation.recipient_invalid || !usable;
     const admissionRetry = yield* quotaRetryAt([admissionLimit(operation.recipient_token)], time);
     const actions = deliveryActions(withAdmissionCooldown(operation, admissionRetry), delivery, {
       options: yield* availableProviders(config, operation, time),
@@ -174,7 +180,9 @@ export const buildSnapshot = (config: RuntimeConfiguration, operation: Operation
         operation,
         {
           ...delivery,
-          failure_category: stopped ? "invalid_recipient" : delivery.failure_category,
+          failure_category: operation.recipient_invalid
+            ? "invalid_recipient"
+            : delivery.failure_category,
         },
         accepted !== undefined,
         evidence.some((entry) => entry.state === "uncertain"),
@@ -186,7 +194,7 @@ export const buildSnapshot = (config: RuntimeConfiguration, operation: Operation
       serverTime: time.toISOString(),
       actions: {
         ...actions,
-        submitCode: operation.state === "prepared" ? allow(time) : deny("operation_unavailable"),
+        submitCode: submitAction(operation, time, usable),
         close: allow(time),
       },
     } satisfies Snapshot;
@@ -234,7 +242,13 @@ export const overallState = (
   return { state: "failed", reason };
 };
 
-const preparedSnapshot = (operation: Operation, time: Date) => {
+const submitAction = (operation: Operation, time: Date, usable: boolean): Action =>
+  operation.state !== "prepared"
+    ? deny("operation_unavailable")
+    : usable
+      ? allow(time)
+      : deny("delivery_unavailable");
+const preparedSnapshot = (operation: Operation, time: Date, usable: boolean) => {
   const unavailable = deny(
     operation.state === "prepared" ? "code_required" : "operation_unavailable",
   );
@@ -257,7 +271,7 @@ const preparedSnapshot = (operation: Operation, time: Date) => {
     expiresAt: operation.expires_at.toISOString(),
     serverTime: time.toISOString(),
     actions: {
-      submitCode: operation.state === "prepared" ? allow(time) : deny("operation_unavailable"),
+      submitCode: submitAction(operation, time, usable),
       close: allow(time),
       resend: { ...unavailable, target: null },
       select: { ...unavailable, choices: [] },
