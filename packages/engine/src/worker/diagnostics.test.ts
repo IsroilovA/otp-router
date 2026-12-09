@@ -1,7 +1,6 @@
 import { expect, it } from "@effect/vitest";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Logger } from "effect";
 import { SqlError } from "effect/sql";
-import { vi } from "vitest";
 import { observeJob } from "./diagnostics.js";
 
 it.effect(
@@ -9,7 +8,10 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sensitive = "credential=private code=123456 recipient=+14155552671";
-      const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const output: string[] = [];
+      const captureLogs = Logger.layer([
+        Logger.map(Logger.formatJson, (line) => output.push(line)),
+      ]);
       const cases = [
         {
           effect: Effect.fail(
@@ -23,11 +25,11 @@ it.effect(
         { effect: Effect.interrupt, category: "interrupted" },
       ];
       for (const entry of cases) {
-        output.mockClear();
+        output.length = 0;
         const exit = yield* observeJob(entry.effect, {
           queue: "otp-delivery-v1",
           jobId: "job-1",
-        }).pipe(Effect.exit);
+        }).pipe(Effect.exit, Effect.provide(captureLogs));
         expect(Exit.isFailure(exit)).toBe(true);
         if (!Exit.isFailure(exit)) throw new Error("Expected failure");
         expect(Cause.hasDies(exit.cause)).toBe(entry.category === "defect");
@@ -37,7 +39,7 @@ it.effect(
             _tag: "Some",
             value: { _tag: "QueueOperationError" },
           });
-        const logs = output.mock.calls.map(([chunk]) => String(chunk)).join("");
+        const logs = output.join("\n");
         expect(logs).toContain(`"failureCategory":"${entry.category}"`);
         expect(logs).toContain('"jobId":"job-1"');
         expect(logs).toContain('"queue":"otp-delivery-v1"');

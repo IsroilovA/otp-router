@@ -317,6 +317,49 @@ importers:
         specifier: 1.4.2
         version: 1.4.2
 
+  packages/testing:
+    dependencies:
+      '@effect/sql-pg':
+        specifier: 4.2.1
+        version: 4.2.1(effect@4.2.1)
+      '@electric-sql/pglite':
+        specifier: 0.6.0
+        version: 0.6.0
+      effect:
+        specifier: 4.2.1
+        version: 4.2.1
+      jsonc-parser:
+        specifier: 3.3.1
+        version: 3.3.1
+      libphonenumber-js:
+        specifier: 1.13.18
+        version: 1.13.18
+      pg-boss:
+        specifier: 12.41.0
+        version: 12.41.0(@opentelemetry/api@1.10.0)
+      standardwebhooks:
+        specifier: 1.4.2
+        version: 1.4.2
+    devDependencies:
+      '@otp-router/client':
+        specifier: workspace:*
+        version: link:../client
+      '@otp-router/engine':
+        specifier: workspace:*
+        version: link:../engine
+      '@otp-router/server':
+        specifier: workspace:*
+        version: link:../../apps/server
+      '@types/emscripten':
+        specifier: 1.41.6
+        version: 1.41.6
+      rolldown:
+        specifier: 1.4.0
+        version: 1.4.0
+      rolldown-plugin-dts:
+        specifier: 0.30.5
+        version: 0.30.5(rolldown@1.4.0)(typescript@7.0.2)
+
 packages:
 
   '@biomejs/biome@2.6.10':
@@ -450,6 +493,9 @@ packages:
     peerDependencies:
       effect: ^4.2.1
       vitest: '>=5.0.0 <6.0.0'
+
+  '@electric-sql/pglite@0.6.0':
+    resolution: {integrity: sha512-g3tAPFjRLEdN1g5FvawTl4ETo9LtmVwBRUJYnH6Erl6mhlKFRGB2mYhPABffIuXMYxki64mX0Al8U4UFUhuYDQ==}
 
   '@jridgewell/resolve-uri@3.1.2':
     resolution: {integrity: sha512-bRISgCIjP20/tbWSPWMEi54QVPRZExkuD9lJL+UIxUKtwVJA8wW1Trb1jMs1RFXo1CBTNZ/5hpC9QvmKWdopKw==}
@@ -769,6 +815,9 @@ packages:
 
   '@types/deep-eql@4.0.2':
     resolution: {integrity: sha512-c9h9dVVMigMPc4bwTvC5dxqtqJZwQPePsWjPlpSOnojbor6pGqdk541lfA7AqFQr5pB1BRdq0juY9db81BwyFw==}
+
+  '@types/emscripten@1.41.6':
+    resolution: {integrity: sha512-uN+9i8bFT5CUcZfyIEYDrSueACEyKGbUs5kC/72DGlZZoinh84sJfVV0i8UOJD1asdzkvLPBRrKs41kZ8MdEXg==}
 
   '@types/estree@1.0.9':
     resolution: {integrity: sha512-GhdPgy1el4/ImP05X05Uw4cw2/M93BCUmnEvWZNStlCzEKME4Fkk+YpoA5OiHNQmoS7Cafb8Xa3Pya8m1Qrzeg==}
@@ -1514,6 +1563,8 @@ snapshots:
       effect: 4.2.1
       vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(vite@8.4.2(@types/node@26.6.11))
 
+  '@electric-sql/pglite@0.6.0': {}
+
   '@jridgewell/resolve-uri@3.1.2': {}
 
   '@jridgewell/sourcemap-codec@1.6.0': {}
@@ -1682,6 +1733,8 @@ snapshots:
       assertion-error: 2.0.1
 
   '@types/deep-eql@4.0.2': {}
+
+  '@types/emscripten@1.41.6': {}
 
   '@types/estree@1.0.9': {}
 

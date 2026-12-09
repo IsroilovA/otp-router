@@ -1,0 +1,50 @@
+{
+  "name": "@otp-router/testing",
+  "version": "0.1.0",
+  "description": "In-memory OTP Router on the real engine for consumer tests",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=26.14.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/build.ts",
+    "pack:check": "node scripts/check-pack.ts"
+  },
+  "dependencies": {
+    "@effect/sql-pg": "4.2.1",
+    "@electric-sql/pglite": "0.6.0",
+    "effect": "4.2.1",
+    "jsonc-parser": "3.3.1",
+    "libphonenumber-js": "1.13.18",
+    "pg-boss": "12.41.0",
+    "standardwebhooks": "1.4.2"
+  },
+  "devDependencies": {
+    "@otp-router/client": "workspace:*",
+    "@otp-router/engine": "workspace:*",
+    "@otp-router/server": "workspace:*",
+    "@types/emscripten": "1.41.6",
+    "rolldown": "1.4.0",
+    "rolldown-plugin-dts": "0.30.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/IsroilovA/otp-router.git",
+    "directory": "packages/testing"
+  }
+}

@@ -4,14 +4,15 @@
 
 ## Versions and artifacts
 
-Server and client versions are independent. Update the affected [server](../apps/server/package.json) or [client](../packages/client/package.json) manifest; engine changes affecting the server need a server version bump. Workspace and private engine versions are not public release numbers.
+Server, client, and testing versions are independent. Update the affected [server](../apps/server/package.json), [client](../packages/client/package.json), or [testing](../packages/testing/package.json) manifest; engine changes affecting the server need a server version bump. The testing package bundles the engine and server from its release commit, so their behavior changes also need a testing version bump; its release notes name the client version it pairs with. Workspace and private engine versions are not public release numbers.
 
 Versions must increase in SemVer order. Stable versions, including `0.0.1`, use `latest`. Versions ending in `-alpha.N`, `-beta.N`, or `-rc.N` use `next` and are marked as prereleases. Pin exact versions or image digests when deploying.
 
-| Component | Artifact                                                       | Release tag         |
-| --------- | -------------------------------------------------------------- | ------------------- |
-| Server    | `ghcr.io/isroilova/otp-router:<version>` for Linux amd64/arm64 | `server-v<version>` |
-| Client    | Public npm package `@otp-router/client@<version>`              | `client-v<version>` |
+| Component | Artifact                                                       | Release tag          |
+| --------- | -------------------------------------------------------------- | -------------------- |
+| Server    | `ghcr.io/isroilova/otp-router:<version>` for Linux amd64/arm64 | `server-v<version>`  |
+| Client    | Public npm package `@otp-router/client@<version>`              | `client-v<version>`  |
+| Testing   | Public npm package `@otp-router/testing@<version>`             | `testing-v<version>` |
 
 Server Releases include OpenAPI, an image digest reference, and SHA-256 checksums. Tags and Releases are created after the artifacts are available. Published versions are never reused for changed content.
 
@@ -39,7 +40,7 @@ Enable Actions and allow the pinned actions in [check.yml](../.github/workflows/
 
 If an existing GHCR package is not linked to this repository, grant the repository Actions write access. After first publication, make the package public so users can pull anonymously; [new GHCR packages default to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
-In npm package settings, add this GitHub Actions trusted publisher:
+In each npm package's settings, add this GitHub Actions trusted publisher:
 
 | Setting              | Value                |
 | -------------------- | -------------------- |
@@ -61,11 +62,12 @@ pnpm install --frozen-lockfile
 pnpm check
 pnpm test
 pnpm --filter @otp-router/client pack:check
+pnpm --filter @otp-router/testing pack:check
 ```
 
 Confirm CI passes on Node 26.14.0 and image smoke tests pass on Linux amd64/arm64. Confirm npm trusted publishing and GHCR access are configured. Tests use fake or mocked providers; live delivery requires [provider validation](provider-setup.md).
 
-For each published component, verify its Release and artifacts: server assets and anonymous image pulls, or client installation in a clean project. Confirm registry channel tags resolve to the intended versions.
+For each published component, verify its Release and artifacts: server assets and anonymous image pulls, or npm package installation in a clean project. Confirm registry channel tags resolve to the intended versions.
 
 ## Interrupted publication
 

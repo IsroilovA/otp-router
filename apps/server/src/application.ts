@@ -9,8 +9,7 @@ import {
   type ConfigurationInput,
   type Settings,
 } from "./config/config.js";
-import { makeHttpApiLayer } from "./http/transport.js";
-import { WebhooksLive } from "./http/callbacks/service.js";
+import { makeApplicationHttpLayer } from "./http/transport.js";
 const healthServer = (config: Settings, ready: () => boolean, makeServer: () => Server) =>
   Effect.gen(function* () {
     const engine = yield* EngineControl;
@@ -83,10 +82,10 @@ export const serveApplication = (config: Effect.Success<ReturnType<typeof loadCo
         : { isRunning: () => true, interrupt: () => {}, stopClaims: Effect.void };
     let accepting = true;
     if (config.settings.role !== "worker") {
-      const api = makeHttpApiLayer({
+      const api = makeApplicationHttpLayer({
         principals: config.settings.principals,
         administrators: config.settings.administrators,
-      }).pipe(HttpRouter.provideRequest(WebhooksLive));
+      });
       const http = HttpRouter.serve(api, { disableLogger: true }).pipe(
         Layer.provide(
           NodeHttpServer.layer(makeServer, {

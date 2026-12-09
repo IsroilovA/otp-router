@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import { HttpServerResponse } from "effect/http";
 import type { Snapshot } from "@otp-router/engine/challenges";
 import type { Snapshot as DeliverySnapshot } from "@otp-router/engine/delivery";
@@ -41,19 +41,21 @@ export type ErrorSubject =
   | { readonly challenge: Snapshot }
   | { readonly operation: DeliverySnapshot };
 
-const retryAfter = (retryAt: string): string | undefined => {
+const retryAfter = (retryAt: string, now: number): string | undefined => {
   const timestamp = Date.parse(retryAt);
   if (!Number.isFinite(timestamp)) return undefined;
-  return String(Math.max(0, Math.ceil((timestamp - Date.now()) / 1000)));
+  return String(Math.max(0, Math.ceil((timestamp - now) / 1000)));
 };
 
-export const responseHeaders = (replayed: boolean, retryAt?: string): Record<string, string> => {
-  const headers: Record<string, string> = { "cache-control": "no-store" };
-  if (replayed) headers["idempotency-replayed"] = "true";
-  const delay = retryAt === undefined ? undefined : retryAfter(retryAt);
-  if (delay !== undefined) headers["retry-after"] = delay;
-  return headers;
-};
+// Retry-After counts down on the Effect clock, so an embedding that shifts router time shifts it too.
+export const responseHeaders = (replayed: boolean, retryAt?: string) =>
+  Effect.map(Clock.currentTimeMillis, (now) => {
+    const headers: Record<string, string> = { "cache-control": "no-store" };
+    if (replayed) headers["idempotency-replayed"] = "true";
+    const delay = retryAt === undefined ? undefined : retryAfter(retryAt, now);
+    if (delay !== undefined) headers["retry-after"] = delay;
+    return headers;
+  });
 export const errorResponse = (
   code: ErrorCode,
   requestId: string,
@@ -62,7 +64,7 @@ export const errorResponse = (
     readonly subject?: ErrorSubject | undefined;
   } = {},
 ) =>
-  Effect.succeed(
+  Effect.map(responseHeaders(false, detail.retryAt), (headers) =>
     HttpServerResponse.jsonUnsafe(
       {
         error: {
@@ -73,6 +75,6 @@ export const errorResponse = (
           ...detail.subject,
         },
       },
-      { status: statusForError(code), headers: responseHeaders(false, detail.retryAt) },
+      { status: statusForError(code), headers },
     ),
   );

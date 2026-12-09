@@ -34,14 +34,14 @@ const operationResponse = (result: OperationResult | ExternalResult) =>
       ? { error: { ...result.body.error, message: "The code is incorrect." } }
       : result.body,
   ).pipe(
-    Effect.map((body) =>
-      HttpServerResponse.jsonUnsafe(body, {
-        status: statusForOutcome(result.outcome),
-        headers: responseHeaders(
-          result.replayed,
-          result.outcome === "incorrect_code" ? result.body.error.retryAt : undefined,
-        ),
-      }),
+    Effect.zip(
+      responseHeaders(
+        result.replayed,
+        result.outcome === "incorrect_code" ? result.body.error.retryAt : undefined,
+      ),
+    ),
+    Effect.map(([body, headers]) =>
+      HttpServerResponse.jsonUnsafe(body, { status: statusForOutcome(result.outcome), headers }),
     ),
   );
 type Refusal<S> = {

@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { Schema } from "effect";
 
-const product = Schema.decodeUnknownSync(Schema.Literals(["server", "client"]))(process.argv[2]);
+const product = Schema.decodeUnknownSync(Schema.Literals(["server", "client", "testing"]))(
+  process.argv[2],
+);
 const environment = Schema.decodeUnknownSync(
   Schema.Struct({
     TAG: Schema.NonEmptyString,
@@ -11,6 +13,7 @@ const environment = Schema.decodeUnknownSync(
   }),
 )(process.env);
 const prerelease = environment.PRERELEASE === "true";
+const titles = { server: "Server", client: "Client", testing: "Testing" } as const;
 const assets = product === "server" ? ["openapi.json", "image-digest.txt", "SHA256SUMS"] : [];
 const Release = Schema.Struct({
   isDraft: Schema.Boolean,
@@ -43,7 +46,7 @@ if (existing === undefined) {
     ...assets,
     "--verify-tag",
     "--title",
-    `${product === "server" ? "Server" : "Client"} ${environment.VERSION}`,
+    `${titles[product]} ${environment.VERSION}`,
     ...(environment.PREVIOUS_TAG === ""
       ? [
           "--notes",

@@ -54,9 +54,6 @@ export interface Diagnostic {
   readonly elapsedMilliseconds?: number;
 }
 // Only callers with normalized fields cross this boundary. Never accept an error/Cause or request object.
+// The embedding's logger formats and filters the entry.
 export const logEvent = (diagnostic: Diagnostic) =>
-  Effect.sync(() => {
-    process.stdout.write(
-      `${JSON.stringify({ timestamp: new Date().toISOString(), level: "info", ...diagnostic })}\n`,
-    );
-  }).pipe(Effect.catchCause(() => Effect.void));
+  Effect.logInfo(diagnostic.event).pipe(Effect.annotateLogs({ ...diagnostic }));
