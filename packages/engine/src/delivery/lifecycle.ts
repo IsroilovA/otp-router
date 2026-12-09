@@ -14,7 +14,7 @@ import { changed } from "./changes.js";
 import { availableProviders, resolveChoice } from "./eligibility.js";
 import { admissionLimit, checkQuotas, countQuotas, lockQuotas, recipientLimit } from "./quotas.js";
 import { expire, findOperation, findSecrets } from "./store.js";
-import { schedule } from "./schedule.js";
+import { createIntent, schedule } from "./schedule.js";
 
 export const admitOperation = (
   config: RuntimeConfiguration,
@@ -108,10 +108,11 @@ export const attachCode = (
       if (code.length < provider.minCodeLength || code.length > provider.maxCodeLength)
         return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
     }
+    const intentId = yield* createIntent(operation, "initial", { time, principalId });
     const sql = yield* PgClient.PgClient;
     yield* sql`UPDATE otp_router.delivery_secrets SET code = ${sql.json(encrypt(config.settings.crypto, { projectId: operation.project_id, operationId: operation.id }, "code", code))}, code_fingerprint = ${sql.json(fingerprint)} WHERE operation_id = ${operation.id} AND code IS NULL`;
     yield* sql`UPDATE otp_router.delivery_operations SET state = 'active', next_user_send_at = ${new Date(time.getTime() + operation.snapshot.resendCooldownSeconds * 1000)} WHERE id = ${operation.id} AND state = 'prepared'`;
     const active = yield* findOperation(operation.id);
-    yield* schedule(active, operation.initial_position, "initial", { time, principalId });
+    yield* schedule(active, operation.initial_position, "initial", { time, intentId });
     return yield* findOperation(operation.id);
   });

@@ -83,6 +83,9 @@ export const startSession = async (snapshot?: Blob): Promise<Session> => {
     let chain = Promise.resolve();
     const run = async (message: Uint8Array): Promise<void> => {
       await ownership.acquire(id);
+      // Mark busy as each message executes: an earlier Sync in the same chunk must not
+      // release ownership after a later Parse has started the next sequence.
+      ready.busy();
       await database.execProtocolRawStream(message, {
         onRawData: (data) => {
           ready.scan(data);
@@ -92,7 +95,6 @@ export const startSession = async (snapshot?: Blob): Promise<Session> => {
       if (ready.idle()) ownership.release(id);
     };
     const enqueue = (message: Uint8Array): void => {
-      ready.busy();
       chain = chain
         .then(() => run(message))
         .catch(() => {

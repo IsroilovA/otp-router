@@ -15,6 +15,7 @@ import type { Snapshot } from "./contracts.js";
 import type { DeliveryInput } from "./input.js";
 import type { Attempt, Operation } from "./records.js";
 import { findAttempt } from "./store.js";
+import { deliveryWindowFits, type DeliveryTiming } from "../providers/timing.js";
 
 type Action = Snapshot["actions"]["submitCode"];
 const allow = (time: Date): Action => ({ allowed: true, availableAt: time.toISOString() });
@@ -89,13 +90,18 @@ const activeAction = (operation: Operation, time: Date): Action =>
   operation.state === "active"
     ? allow(time)
     : deny(operation.state === "prepared" ? "code_required" : "operation_unavailable");
-const sendAction = (operation: Operation, time: Date, retryAt: string | undefined): Action => {
+// A send forecast also leaves the target its request timeout and minimum delivery window.
+const sendForecast = (operation: Operation, provider: DeliveryTiming, at: string | undefined) =>
+  at !== undefined && deliveryWindowFits(provider, operation.expires_at.getTime() - Date.parse(at))
+    ? forecast(operation.expires_at, at)
+    : null;
+const sendAction = (operation: Operation, time: Date, option: ProviderAvailability): Action => {
   const active = activeAction(operation, time);
   if (!active.allowed) return active;
-  const blocked = userSendBlock(operation, time, retryAt);
+  const blocked = userSendBlock(operation, time, option.retryAt);
   return blocked === undefined
     ? active
-    : deny(blocked.code, forecast(operation.expires_at, blocked.retryAt));
+    : deny(blocked.code, sendForecast(operation, option.provider, blocked.retryAt));
 };
 const describe = ({ provider }: ProviderAvailability) => ({
   providerInstanceId: provider.providerInstanceId,
@@ -118,7 +124,7 @@ const deliveryActions = (
       ? common
       : option === undefined
         ? deny("provider_unavailable")
-        : sendAction(operation, time, option.retryAt);
+        : sendAction(operation, time, option);
   const select = (option: ProviderAvailability | undefined) =>
     common.allowed && !operation.snapshot.manualSelectionEnabled
       ? deny("manual_selection_disabled")

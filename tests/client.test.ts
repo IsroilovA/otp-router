@@ -131,8 +131,11 @@ beforeAll(async () => {
     fixtures: {
       defaultLocale: "en",
       fallbackLocales: [],
-      policies: { login: { managed: {}, providerInstanceIds: ["fake"] } },
-      purposes: { login: ["login"] },
+      policies: {
+        login: { managed: {}, providerInstanceIds: ["fake"] },
+        external: { managed: {}, providerInstanceIds: ["fake"] },
+      },
+      purposes: { login: ["login", "external"] },
     },
     providerFixtures: [provider],
   });
@@ -424,4 +427,95 @@ it("runtime admin client preserves redacted replay, revisions, access control an
       (grant) => grant.kind === "policy" && grant.resourceId === "login",
     ),
   ).toBe(true);
+});
+
+it("refuses code submission atomically with declared errors after policy disable or grant revocation", async () => {
+  const backend = client;
+  if (backend === undefined) throw new Error("Missing test runtime");
+  const { createAdminClient } = await import("@otp-router/client");
+  const admin = createAdminClient({
+    baseUrl,
+    bearerToken: "admin-test-credential-with-at-least-32-bytes",
+  });
+  const revision = async () => (await admin.getRuntimeResource("policy", "external")).data.revision;
+  const prepare = async (phoneNumber: string) =>
+    (
+      await backend.prepareDelivery(
+        {
+          recipient: { type: "phone", phoneNumber },
+          purpose: "login",
+          policyId: "external",
+          contextId: "policy-change",
+          expiresAt: new Date(Date.now() + 240000).toISOString(),
+        },
+        { idempotencyKey: randomUUID() },
+      )
+    ).data.operationId;
+  const refused = async (operationId: string) => {
+    const key = randomUUID();
+    for (let retry = 0; retry < 2; retry += 1)
+      await expect(
+        backend.submitDeliveryCode(operationId, { code: "000123" }, { idempotencyKey: key }),
+      ).rejects.toMatchObject({
+        code: "delivery_unavailable",
+        status: 422,
+        error: { operation: { operationId, state: "prepared" } },
+      });
+    expect((await backend.getDelivery(operationId)).data.state).toBe("prepared");
+  };
+  const disabledOperation = await prepare("+998901234571");
+  const revokedOperation = await prepare("+998901234572");
+  await admin.mutateRuntime(
+    {
+      action: "lifecycle",
+      kind: "policy",
+      id: "external",
+      expectedRevision: await revision(),
+      state: "disabled",
+    },
+    { idempotencyKey: randomUUID() },
+  );
+  await refused(disabledOperation);
+  await admin.mutateRuntime(
+    {
+      action: "lifecycle",
+      kind: "policy",
+      id: "external",
+      expectedRevision: await revision(),
+      state: "enabled",
+    },
+    { idempotencyKey: randomUUID() },
+  );
+  const submitted = await backend.submitDeliveryCode(
+    disabledOperation,
+    { code: "000123" },
+    { idempotencyKey: randomUUID() },
+  );
+  expect(submitted.data.state).toBe("queued");
+  await admin.mutateRuntime(
+    {
+      action: "revoke",
+      kind: "policy",
+      id: "external",
+      projectId: "demo",
+      expectedRevision: await revision(),
+    },
+    { idempotencyKey: randomUUID() },
+  );
+  await refused(revokedOperation);
+  const created = {
+    recipient: { type: "phone" as const, phoneNumber: "+998901234573" },
+    purpose: "login",
+    policyId: "external",
+    contextId: "policy-change",
+  };
+  await expect(
+    backend.createChallenge(created, { idempotencyKey: randomUUID() }),
+  ).rejects.toMatchObject({ code: "policy_not_allowed", status: 422 });
+  await expect(
+    backend.createDelivery(
+      { ...created, expiresAt: new Date(Date.now() + 240000).toISOString(), code: "000123" },
+      { idempotencyKey: randomUUID() },
+    ),
+  ).rejects.toMatchObject({ code: "policy_not_allowed", status: 422 });
 });

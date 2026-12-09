@@ -15,7 +15,7 @@ import {
   withAdmissionCooldown,
   type ProviderAvailability,
 } from "./eligibility.js";
-import { schedule } from "./schedule.js";
+import { createIntent, schedule } from "./schedule.js";
 const selectTarget = (
   operation: Operation,
   current: Attempt,
@@ -58,6 +58,7 @@ export const requestSend = (
       target.retryAt,
     );
     if (blocked !== undefined) return yield* Effect.fail(new DomainError(blocked));
+    const intentId = yield* createIntent(operation, input.action, { time, principalId });
     const sql = yield* SqlClient.SqlClient;
     yield* suppressPendingAttempts(operation.id);
     yield* sql`UPDATE otp_router.delivery_operations SET routing_revision = routing_revision + 1, automatic_stopped = false, next_user_send_at = ${new Date(time.getTime() + operation.snapshot.resendCooldownSeconds * 1000)} WHERE id = ${operation.id}`;
@@ -65,7 +66,7 @@ export const requestSend = (
       yield* findOperation(operation.id),
       target.position,
       input.action,
-      { time, principalId },
+      { time, intentId },
     );
     yield* countQuotas([admissionLimit(operation.recipient_token)], attemptId, time);
     return attemptId;
