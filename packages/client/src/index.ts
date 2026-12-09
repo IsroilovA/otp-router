@@ -52,7 +52,10 @@ const deliveryRequest = <P>(
     }),
   );
 
-/** A backend-only client. Mutations never retry or generate idempotency keys. */
+/**
+ * A backend-only client. It never generates idempotency keys; with `retry` set it resends the
+ * identical request, under the same key, only after ambiguous failures.
+ */
 export const createClient = (options: ClientOptions) => {
   if (!Schema.is(Schema.String.check(Schema.isMinLength(1)))(options.projectId))
     throw new OtpRouterClientError("configuration");

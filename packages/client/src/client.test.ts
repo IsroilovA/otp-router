@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createClient, OtpRouterApiError, type ChallengeDecodeDto } from "./index.js";
 
 const configuration = {
@@ -197,7 +197,7 @@ describe("Promise HTTP client transport", () => {
     });
   });
 
-  it("returns discriminated API errors with retry metadata and never retries mutations", async () => {
+  it("returns discriminated API errors with retry metadata and does not retry by default", async () => {
     let calls = 0;
     const client = createClient({
       ...configuration,
@@ -260,7 +260,7 @@ describe("Promise HTTP client transport", () => {
     expect(rejected.error).not.toHaveProperty("reason");
   });
 
-  it("distinguishes malformed responses, lost connections and server errors without retrying", async () => {
+  it("distinguishes malformed responses, lost connections and server errors without default retries", async () => {
     for (const outcome of ["malformed", "lost", "server"] as const) {
       let calls = 0;
       const client = createClient({
@@ -320,5 +320,157 @@ describe("Promise HTTP client transport", () => {
       expect(await outcome).toMatchObject({ kind });
       expect(calls).toBe(1);
     }
+  });
+});
+
+const apiError = (code: string, status: number, headers: Record<string, string> = {}) =>
+  Response.json({ error: { code, message: code, requestId: code } }, { status, headers });
+
+describe("opt-in retry of ambiguous failures", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("resends the identical request after each ambiguous outcome until it succeeds", async () => {
+    vi.useFakeTimers();
+    const requests: Request[] = [];
+    const outcomes: ReadonlyArray<(init: RequestInit | undefined) => Promise<Response>> = [
+      (init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("timed out")));
+        }),
+      async () => {
+        throw new Error("Connection reset");
+      },
+      async () => new Response("<html>Bad gateway</html>", { status: 502 }),
+      async () => apiError("request_in_progress", 409),
+      async () => apiError("internal_error", 500),
+      async () => apiError("temporarily_unavailable", 503),
+      async () => Response.json(snapshot, { status: 201 }),
+    ];
+    const client = createClient({
+      ...configuration,
+      timeoutMs: 1_000,
+      retry: { attempts: outcomes.length - 1 },
+      fetch: (url, init) => {
+        requests.push(new Request(url, init));
+        const outcome = outcomes[requests.length - 1];
+        if (outcome === undefined) throw new Error("Unexpected request");
+        return outcome(init);
+      },
+    });
+    const pending = client.createChallenge(input, { idempotencyKey: "same-key" });
+    await vi.runAllTimersAsync();
+    expect(await pending).toMatchObject({ data: snapshot, status: 201 });
+    expect(requests).toHaveLength(outcomes.length);
+    for (const request of requests) {
+      expect(request.headers.get("idempotency-key")).toBe("same-key");
+      expect(await request.json()).toEqual(input);
+    }
+  });
+
+  it("throws the last error once the per-request attempts are exhausted", async () => {
+    let calls = 0;
+    const client = createClient({
+      ...configuration,
+      fetch: async () => {
+        calls += 1;
+        return Response.json(
+          { error: { code: "internal_error", message: "Internal", requestId: `attempt-${calls}` } },
+          { status: 500 },
+        );
+      },
+    });
+    await expect(
+      client.createChallenge(input, { idempotencyKey: "key", retry: { attempts: 2 } }),
+    ).rejects.toMatchObject({ code: "internal_error", requestId: "attempt-3" });
+    expect(calls).toBe(3);
+  });
+
+  it("never retries definite refusals or malformed successful responses", async () => {
+    const refusals = [
+      [() => apiError("rate_limited", 429, { "Retry-After": "1" }), { code: "rate_limited" }],
+      [() => apiError("idempotency_conflict", 409), { code: "idempotency_conflict" }],
+      [() => apiError("invalid_request", 400), { code: "invalid_request" }],
+      [() => Response.json({ challengeId: "x" }, { status: 201 }), { kind: "invalid_response" }],
+    ] as const;
+    for (const [refusal, expected] of refusals) {
+      let calls = 0;
+      const client = createClient({
+        ...configuration,
+        retry: { attempts: 3 },
+        fetch: async () => {
+          calls += 1;
+          return refusal();
+        },
+      });
+      await expect(client.createChallenge(input, { idempotencyKey: "key" })).rejects.toMatchObject(
+        expected,
+      );
+      expect(calls).toBe(1);
+    }
+  });
+
+  it("waits for Retry-After and gives up when the server asks for a long pause", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const client = createClient({
+      ...configuration,
+      retry: { attempts: 1 },
+      fetch: async () => {
+        calls += 1;
+        return calls === 1
+          ? apiError("temporarily_unavailable", 503, { "Retry-After": "5" })
+          : Response.json(snapshot);
+      },
+    });
+    const pending = client.getChallenge("challenge");
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toMatchObject({ data: snapshot });
+    expect(calls).toBe(2);
+
+    calls = 0;
+    const patient = createClient({
+      ...configuration,
+      retry: { attempts: 1 },
+      fetch: async () => {
+        calls += 1;
+        return apiError("temporarily_unavailable", 503, { "Retry-After": "31" });
+      },
+    });
+    await expect(patient.getChallenge("challenge")).rejects.toMatchObject({
+      code: "temporarily_unavailable",
+    });
+    expect(calls).toBe(1);
+  });
+
+  it("stops at once when the caller aborts during backoff", async () => {
+    const controller = new AbortController();
+    let calls = 0;
+    const client = createClient({
+      ...configuration,
+      retry: { attempts: 3 },
+      fetch: async () => {
+        calls += 1;
+        queueMicrotask(() => controller.abort());
+        return apiError("temporarily_unavailable", 503, { "Retry-After": "10" });
+      },
+    });
+    await expect(
+      client.createChallenge(input, { idempotencyKey: "key", signal: controller.signal }),
+    ).rejects.toMatchObject({ kind: "aborted" });
+    expect(calls).toBe(1);
+  });
+
+  it("rejects an invalid retry configuration before sending", async () => {
+    expect(() => createClient({ ...configuration, retry: { attempts: -1 } })).toThrow(
+      expect.objectContaining({ kind: "configuration" }),
+    );
+    const client = createClient({ ...configuration, fetch: async () => Response.json(snapshot) });
+    await expect(
+      client.getChallenge("challenge", { retry: { attempts: 1.5 } }),
+    ).rejects.toMatchObject({ kind: "configuration" });
   });
 });

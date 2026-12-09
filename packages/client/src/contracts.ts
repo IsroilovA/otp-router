@@ -25,9 +25,22 @@ export type ApiErrorDto = typeof ErrorBody.Type.error;
 export type ErrorCode = ApiErrorDto["code"];
 export type IncorrectCodeErrorDto = Extract<ApiErrorDto, { readonly code: "incorrect_code" }>;
 
+/**
+ * Opt-in resend of the identical request after an ambiguous failure: a lost connection, an
+ * attempt timeout, `internal_error`, `temporarily_unavailable`, `request_in_progress`, or a 5xx
+ * response without a router error body. Definite refusals are never retried.
+ */
+export interface RetryOptions {
+  /** Additional attempts after the first, an integer from 0 to 10. */
+  readonly attempts: number;
+}
+
 export interface RequestOptions {
   readonly signal?: AbortSignal;
+  /** Deadline for each attempt. */
   readonly timeoutMs?: number;
+  /** Overrides the client's retry default for this request. */
+  readonly retry?: RetryOptions;
 }
 
 export interface MutationOptions extends RequestOptions {
@@ -51,6 +64,8 @@ export interface ClientOptions {
   readonly projectId: string;
   readonly bearerToken: string;
   readonly timeoutMs?: number;
+  /** Default retry policy for every request; off unless set. */
+  readonly retry?: RetryOptions;
   readonly fetch?: typeof globalThis.fetch;
 }
 

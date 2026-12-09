@@ -39,7 +39,9 @@ The optional `integrationReference` correlates upstream flows within a project. 
 
 Requests and responses are validated at runtime. Results include response data and HTTP metadata; unavailable header metadata is `null`.
 
-Every mutation requires an explicit `idempotencyKey`. There are no automatic retries. After an ambiguous failure, retain the original payload/key and reconcile or retry with that same pair according to the [HTTP contract](https://github.com/IsroilovA/otp-router/blob/main/docs/api.md#idempotency). Replays can contain older snapshots.
+Every mutation requires an explicit `idempotencyKey`. After an ambiguous failure, retain the original payload/key and reconcile or retry with that same pair according to the [HTTP contract](https://github.com/IsroilovA/otp-router/blob/main/docs/api.md#idempotency). Replays can contain older snapshots.
+
+Retries are off by default. Set `retry: { attempts: 3 }` on the client, or per request to override it, to resend the identical request (payload, `Idempotency-Key`, and `If-Match`) up to that many extra times, with jittered exponential backoff of at most 2 seconds. Only ambiguous outcomes retry: transport failures, an attempt's timeout, `internal_error`, `temporarily_unavailable`, `request_in_progress`, and 5xx responses without a router error body, such as proxy gateway pages. Reusing the key is safe because the server commits each key at most once: a completed request replays its saved result, and an uncommitted one runs once. Definite refusals such as `rate_limited`, `incorrect_code`, conflicts, and invalid input never retry, because resending cannot change them and would only hide them. A `Retry-After` or `retryAt` delays the next attempt; one longer than 30 seconds ends retrying. When attempts run out, the last error is thrown unchanged.
 
 `OtpRouterApiError` contains a validated error and HTTP metadata. Branch on `error.code`, not messages:
 
@@ -66,7 +68,7 @@ try {
 
 `OtpRouterClientError` distinguishes configuration, invalid requests, invalid responses, transport failures, timeout, caller abort, and unexpected defects through `kind` and its `error` DTO. Raw bodies, credentials, and underlying network errors are not attached. A transport failure or timeout does not establish that a mutation failed on the server.
 
-The default deadline is 30 seconds for the complete request/response. Set `timeoutMs` on the client or per request in positive integer milliseconds. Pass an `AbortSignal` to cancel; an already-aborted signal prevents the request. Cancellation does not undo server work. Base URLs may include a reverse-proxy path prefix; redirects are rejected. Supply `fetch` to use a custom transport.
+The default deadline is 30 seconds for each attempt's complete request/response. Set `timeoutMs` on the client or per request in positive integer milliseconds. Pass an `AbortSignal` to cancel; it bounds every attempt and backoff, and an already-aborted signal prevents the request. Cancellation does not undo server work. Base URLs may include a reverse-proxy path prefix; redirects are rejected. Supply `fetch` to use a custom transport.
 
 See the [client integration guide](https://github.com/IsroilovA/otp-router/blob/main/docs/client.md), [HTTP contract](https://github.com/IsroilovA/otp-router/blob/main/docs/api.md), and [history contract](https://github.com/IsroilovA/otp-router/blob/main/docs/history.md).
 
