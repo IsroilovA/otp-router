@@ -23,7 +23,11 @@ description: Use when asked to check for or apply updates to OTP Router dependen
 - Pin exact versions (no ranges) and regenerate the lockfile with `pnpm install`; never hand-edit it. Do not force incompatibilities through overrides or peer-dependency bypasses. Keep `allowBuilds` explicit for new install scripts.
 - Pin action upgrades to the release's full commit SHA, verified against the tagged release.
 - Apply breaking changes directly without compatibility shims. A new lint rule, Effect diagnostic, or formatter change is fixed in code, never suppressed.
-- Use new capabilities to simplify affected code; keep unrelated refactors out of scope.
+- Review the changelog for every version between installed and target, not only the target's notes. When several packages move, delegate this to a few cheaper subagents when available. Group related packages per subagent (for example the Effect set, the lint and test tooling, the build tooling) and balance by changelog size, not one subagent per package. Give each the version range, the official changelog and release-note sources, and the project's usage sites. Each reports, with links and file references:
+  - breaking changes and deprecations that affect the project;
+  - new APIs, options, or fixes that would replace project code, remove workarounds or patches, or simplify it;
+  - nothing else. Changelog entries the project does not use are noise.
+- Verify each finding against the installed types or source before acting on it. Apply the simplifications that serve the upgrade; report larger opportunities instead of expanding scope.
 
 ## Release impact
 
