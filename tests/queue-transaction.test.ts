@@ -13,7 +13,10 @@ import { transaction } from "../packages/engine/src/database/transaction.js";
 import { FakeProvider, ProviderInstanceIdSchema } from "../packages/engine/src/providers/index.js";
 import { deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { enqueueDelivery } from "../packages/engine/src/queue/jobs.js";
+import { RouterConfig } from "../packages/engine/src/config/runtime.js";
+import { drainJobs } from "../packages/engine/src/worker/run.js";
 import {
+  challengeIdFrom,
   startPostgres,
   startRuntime,
   type IntegrationRuntime,
@@ -284,6 +287,45 @@ describe("transaction-local queue integration", () => {
       ).count,
     ).toBe(0);
   });
+  it("drains due jobs to completion and leaves failed jobs to their retry delay", async () => {
+    const h = current();
+    const drain = () =>
+      h.run(drainJobs().pipe(Effect.provideService(RouterConfig, h.configuration)));
+    const created = await Effect.runPromise(
+      h.router.create({
+        principalId: "backend",
+        projectId: "demo",
+        key: randomUUID(),
+        input: {
+          recipient: { type: "phone", phoneNumber: "+998901234567" },
+          purpose: "login",
+          contextId: "drain",
+          policyId: "login",
+        },
+        requestId: randomUUID(),
+      }),
+    );
+    const missing = randomUUID();
+    await h.run(enqueueDelivery({ version: 1, attemptId: missing, routingRevision: 1 }));
+    expect(await drain()).toEqual({ processed: 2, failed: 1 });
+    const status = await Effect.runPromise(
+      h.router.status("demo", challengeIdFrom(created), "backend"),
+    );
+    expect(status.body).toMatchObject({ state: "accepted" });
+    const jobs = await h.run(
+      rows(
+        Schema.Struct({ missing: Schema.Boolean, state: Schema.String, delay: Schema.Number }),
+        h.pg`SELECT data->>'attemptId' = ${missing} AS missing, state, extract(epoch FROM start_after - now())::float8 AS delay
+          FROM pgboss.job WHERE name = ${deliveryQueue} ORDER BY missing`,
+      ),
+    );
+    expect(jobs).toMatchObject([
+      { missing: false, state: "completed" },
+      { missing: true, state: "retry" },
+    ]);
+    expect(jobs[1]?.delay).toBeGreaterThan(3);
+    expect(await drain()).toEqual({ processed: 0, failed: 0 });
+  });
   describe("empty database", () => {
     let freshDatabase: PostgresFixture | undefined;
     beforeAll(async () => {
@@ -349,7 +391,7 @@ describe("transaction-local queue integration", () => {
                   FROM otp_router.schema_identity WHERE singleton`,
             ),
           ),
-        ).toEqual({ baseline: "runtime-model-v5", has_migration_history: false });
+        ).toEqual({ baseline: "runtime-model-v6", has_migration_history: false });
       } finally {
         await Promise.all(runtimes.map((runtime) => runtime.close()));
       }

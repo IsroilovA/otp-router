@@ -1,4 +1,4 @@
-import { Data, Schema } from "effect";
+import { Data, type Effect, Schema } from "effect";
 
 export const DeliveryJob = Schema.Struct({
   version: Schema.Literal(1),
@@ -20,3 +20,7 @@ export type QueueName =
   | typeof cleanupQueue;
 
 export class QueueOperationError extends Data.TaggedError("QueueOperationError")<{}> {}
+
+// Payloads are untrusted persisted input. Handlers validate them before dispatch.
+export type ClaimedJob = { readonly id: string; readonly data: unknown };
+export type JobHandler<R> = (job: ClaimedJob) => Effect.Effect<void, QueueOperationError, R>;

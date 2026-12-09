@@ -162,7 +162,7 @@ const changeAssignment = (
       yield* sql`INSERT INTO otp_router.runtime_grants(id,project_id,${sql(`${command.kind}_id`)}) VALUES (${randomUUID()},${command.projectId},${before.id})`;
     } else {
       if (grant === undefined) return false;
-      yield* sql`UPDATE otp_router.runtime_grants SET revoked_at = clock_timestamp() WHERE id = ${grant.id}`;
+      yield* sql`UPDATE otp_router.runtime_grants SET revoked_at = otp_router.now() WHERE id = ${grant.id}`;
     }
     return true;
   });

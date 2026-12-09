@@ -6,11 +6,10 @@ import {
   expiryQueue,
   notificationQueue,
   QueueOperationError,
+  type JobHandler,
   type QueueName,
 } from "./contracts.js";
 
-// Payloads are untrusted persisted input. Worker handlers validate them before dispatch.
-type ClaimedJob = { readonly id: string; readonly data: unknown };
 type Registration = {
   readonly queue: QueueName;
   readonly concurrency: number;
@@ -64,10 +63,7 @@ export const makeConsumers = (boss: PgBoss, shutdownGraceMs: number) =>
       ready: Effect.sync(() => {
         healthy = !closing;
       }),
-      register: <R>(
-        registration: Registration,
-        handler: (job: ClaimedJob) => Effect.Effect<void, QueueOperationError, R>,
-      ) =>
+      register: <R>(registration: Registration, handler: JobHandler<R>) =>
         Effect.gen(function* () {
           const runtime = yield* Effect.context<R>();
           yield* Effect.tryPromise({

@@ -138,7 +138,7 @@ const ingestLockedEvents = (
       if (alias !== undefined) references.add(alias);
       // A provider cancellation report is final failure evidence, never local cancellation or verification.
       const status = event.status === "cancelled" ? "failed" : event.status;
-      yield* sql`INSERT INTO otp_router.callback_inbox(provider_instance_id,deduplication_key,reference,status,received_at,event_at,diagnostic_code,instance_revisions) VALUES (${providerId},${callbackIdentity(config.settings.crypto, event.deduplicationKey)},${reference},${status},clock_timestamp(),${event.providerEventTime ?? null},${event.diagnosticCode === undefined ? null : providerDiagnostic(adapter, event.diagnosticCode)},${event.instanceRevisions === undefined ? null : JSON.stringify(event.instanceRevisions)}::jsonb) ON CONFLICT DO NOTHING`;
+      yield* sql`INSERT INTO otp_router.callback_inbox(provider_instance_id,deduplication_key,reference,status,received_at,event_at,diagnostic_code,instance_revisions) VALUES (${providerId},${callbackIdentity(config.settings.crypto, event.deduplicationKey)},${reference},${status},otp_router.now(),${event.providerEventTime ?? null},${event.diagnosticCode === undefined ? null : providerDiagnostic(adapter, event.diagnosticCode)},${event.instanceRevisions === undefined ? null : JSON.stringify(event.instanceRevisions)}::jsonb) ON CONFLICT DO NOTHING`;
     }
     for (const reference of [...references].sort()) yield* reconcile(config, providerId, reference);
   });

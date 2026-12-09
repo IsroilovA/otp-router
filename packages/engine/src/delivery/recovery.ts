@@ -21,7 +21,7 @@ const recoverBatch = (config: RuntimeConfiguration) =>
         sql`
       SELECT id FROM otp_router.delivery_operations o
       WHERE EXISTS (SELECT 1 FROM otp_router.delivery_attempts a
-        WHERE a.operation_id = o.id AND a.state = 'dispatching' AND a.recovery_at <= clock_timestamp())
+        WHERE a.operation_id = o.id AND a.state = 'dispatching' AND a.recovery_at <= otp_router.now())
       LIMIT 100 FOR UPDATE SKIP LOCKED
     `,
       );

@@ -60,7 +60,7 @@ export const validateDeploymentIdentity = (settings: Settings, adoptRecipientKey
           );
         const unsafe = yield* rows(
           Schema.Struct({ blocked: Schema.Boolean }),
-          sql`SELECT EXISTS (SELECT 1 FROM otp_router.delivery_operations WHERE state IN ('prepared','active')) OR EXISTS (SELECT 1 FROM otp_router.quota_events WHERE occurred_at > clock_timestamp() - interval '24 hours') AS blocked`,
+          sql`SELECT EXISTS (SELECT 1 FROM otp_router.delivery_operations WHERE state IN ('prepared','active')) OR EXISTS (SELECT 1 FROM otp_router.quota_events WHERE occurred_at > otp_router.now() - interval '24 hours') AS blocked`,
         );
         if (unsafe[0]?.blocked !== false)
           return yield* Effect.fail(

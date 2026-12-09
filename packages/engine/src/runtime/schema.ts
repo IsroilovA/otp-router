@@ -66,7 +66,7 @@ export const runtimeSchema = Effect.gen(function* () {
   yield* sql`CREATE TABLE otp_router.account_secret_versions (
     id text PRIMARY KEY, account_id text NOT NULL REFERENCES otp_router.provider_accounts(id),
     purpose text NOT NULL CHECK (purpose IN ('send','callback')), ciphertext jsonb,
-    revoked boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    revoked boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT otp_router.now(),
     UNIQUE(account_id,purpose,id)
   )`;
   yield* sql`CREATE TABLE otp_router.account_current_secrets (
@@ -175,7 +175,7 @@ export const runtimeProjectSchema = Effect.gen(function* () {
     action text NOT NULL CHECK (action IN ('create','update','lifecycle','rotate','revoke-secret','invalidate','grant','revoke')),
     kind text NOT NULL CHECK (kind IN ('account','instance','policy','scope')), resource_id text NOT NULL,
     revision integer NOT NULL CHECK (revision > 0), project_id text REFERENCES otp_router.projects(id),
-    occurred_at timestamptz NOT NULL DEFAULT clock_timestamp(), UNIQUE(kind,resource_id,revision)
+    occurred_at timestamptz NOT NULL DEFAULT otp_router.now(), UNIQUE(kind,resource_id,revision)
   )`;
   yield* sql`CREATE INDEX runtime_event_resource ON otp_router.runtime_events(kind,resource_id,sequence)`;
 });

@@ -1,6 +1,6 @@
 import type { FixtureConfiguration as Configuration } from "./fixture.js";
 import { randomUUID } from "node:crypto";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 import { beforeAll, beforeEach, afterAll, expect, it } from "vitest";
 import { type AdminCommand } from "@otp-router/engine/projects";
 import { SendAuthorizer } from "@otp-router/engine/delivery";
@@ -20,6 +20,8 @@ import {
 } from "./fixture.js";
 import { rows } from "../packages/engine/src/database/query.js";
 import { initializeBaseline } from "../packages/engine/src/database/baseline.js";
+import { makeDatabaseLayer } from "../packages/engine/src/database/client.js";
+import { validateCapabilities } from "../packages/engine/src/config/deployment.js";
 import { dispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { DeliveryJob, deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { cleanupAdminReceipts } from "../packages/engine/src/projects/retention.js";
@@ -627,7 +629,7 @@ it("rejects old schema baselines and incompatible live capabilities without chan
         .pipe(Effect.result),
     ),
   ).toMatchObject({ _tag: "Failure", failure: { _tag: "SchemaCompatibilityError" } });
-  for (const baseline of ["runtime-model-v3", "unknown-future-baseline"])
+  for (const baseline of ["runtime-model-v5", "unknown-future-baseline"])
     expect(
       await app().run(
         sql
@@ -656,7 +658,31 @@ it("rejects old schema baselines and incompatible live capabilities without chan
     ).rejects.toMatchObject({ reason: "incompatible_capabilities" });
   }
   expect(await Effect.runPromise(app().projects.get("admin", "alpha"))).toEqual(before);
+  const current = app().configuration;
   await app().close();
+  // Without a live registration, exactly one of two concurrently registering contracts succeeds.
+  const changed = { ...current, capabilityFingerprint: `${current.capabilityFingerprint}-changed` };
+  const rounds = await Effect.runPromise(
+    Effect.gen(function* () {
+      const results = [];
+      for (let round = 0; round < 20; round += 1)
+        results.push(
+          yield* Effect.scoped(
+            Effect.all(
+              [current, changed].map((entry) => validateCapabilities(entry).pipe(Effect.result)),
+              { concurrency: "unbounded" },
+            ),
+          ),
+        );
+      return results;
+    }).pipe(Effect.provide(makeDatabaseLayer(Redacted.make(db().databaseUrl)))),
+  );
+  for (const results of rounds) {
+    expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
+    expect(results.find((result) => result._tag === "Failure")).toMatchObject({
+      failure: { reason: "incompatible_capabilities" },
+    });
+  }
   runtime = await startRuntime(db().databaseUrl, configuration);
   expect(await Effect.runPromise(app().projects.get("admin", "alpha"))).toEqual(before);
 });

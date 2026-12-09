@@ -19,7 +19,7 @@ import { ProviderCallbacksLive } from "./delivery/provider-callbacks.js";
 import { replayNotification } from "./notifications/send.js";
 import { makeQueueLayer, type Queue } from "./queue/client.js";
 import { initializeQueues } from "./queue/jobs.js";
-import { startWorkers } from "./worker/run.js";
+import { drainJobs, startWorkers } from "./worker/run.js";
 
 const makeControl = Effect.gen(function* () {
   const context = yield* Effect.context<
@@ -35,6 +35,8 @@ const makeControl = Effect.gen(function* () {
     ),
     startWorkers: (options: Parameters<typeof startWorkers>[0]) =>
       startWorkers(options).pipe(Effect.provide(context)),
+    drainJobs: (options?: Parameters<typeof drainJobs>[0]) =>
+      drainJobs(options).pipe(Effect.provide(context)),
     replayNotification: (eventId: string) =>
       replayNotification(eventId).pipe(Effect.provide(context)),
     invalidateRestoredOperations: Effect.gen(function* () {
@@ -53,6 +55,9 @@ export const makeEngineLayer = (options: {
   readonly databaseUrl: Redacted.Redacted<string>;
   readonly configuration: RuntimeConfiguration;
   readonly identityMode?: "validate" | "restore" | "adopt-recipient-key";
+  // "drain" is for embeddings that control time: no pg-boss supervision, cron or workers;
+  // jobs run only through EngineControl.drainJobs.
+  readonly jobExecution?: "workers" | "drain";
 }) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -69,7 +74,11 @@ export const makeEngineLayer = (options: {
         ).pipe(Effect.provide(database));
       }
       yield* validateCapabilities(options.configuration).pipe(Effect.provide(database));
-      const queue = yield* Layer.build(makeQueueLayer(options.databaseUrl));
+      const queue = yield* Layer.build(
+        makeQueueLayer(options.databaseUrl, {
+          background: options.jobExecution !== "drain",
+        }),
+      );
       yield* initializeQueues.pipe(Effect.provide(queue));
       const dependencies = Layer.succeedContext(
         Context.merge(database, queue).pipe(Context.add(RouterConfig, options.configuration)),
