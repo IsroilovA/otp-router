@@ -6,3 +6,5 @@ coverage/
 .env.*
 !.env.example
 *.log
+.claude/*
+!.claude/skills

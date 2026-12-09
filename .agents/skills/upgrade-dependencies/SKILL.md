@@ -12,7 +12,7 @@ description: Use when asked to check for or apply updates to OTP Router dependen
 - For a full sweep, cover each surface; for narrower requests, inspect only the relevant declarations and consumers:
   - **npm:** every workspace `package.json` (root, `apps/*`, `packages/*`, `examples/custom-adapter`) and `pnpm-lock.yaml`. Shared packages must resolve to one version across the workspace.
   - **Patches:** `pnpm-workspace.yaml` `patchedDependencies` and `patches/`. A patched package upgrade needs the patch regenerated from the matching upstream source tag, or removed once upstream fixes it.
-  - **Node and pnpm:** `engines.node` in every manifest (the supported floor), `packageManager`, `node-version` and `npm install --global npm@…` in `.github/workflows/`, `FROM node:…` and `pnpm@…` in Dockerfiles, and versions stated in `docs/` and package READMEs.
+  - **Node and pnpm:** `engines.node` in every manifest (the supported floor), `packageManager`, `node-version` and `npm install --global npm@…` in `.github/workflows/`, `FROM node:…` and `pnpm@…` in Dockerfiles, `.nvmrc`, and versions stated in `docs/` and package READMEs.
   - **PostgreSQL:** the `postgres:` image in compose files, `tests/fixture.ts`, and examples.
   - **CI:** GitHub Actions in `.github/workflows/`, pinned by commit SHA with a version comment.
 
