@@ -28,7 +28,7 @@ const external = /^effect(?:\/|$)/;
   await using declarations = await rolldown({
     input: "dist/types/index.d.ts",
     external,
-    plugins: [dts({ dtsInput: true, generator: "oxc", tsconfig: "tsconfig.build.json" })],
+    plugins: [dts({ dtsOnly: true, generator: "oxc", tsconfig: "tsconfig.build.json" })],
   });
   await declarations.write({ file: "dist/index.d.ts", format: "es" });
 }

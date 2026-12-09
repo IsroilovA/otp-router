@@ -1,4 +1,5 @@
 ---
+
 name: upgrade-dependencies
 description: Use when asked to check for or apply updates to OTP Router dependencies, Node, pnpm, PostgreSQL images, or CI tooling.
 ---
@@ -18,7 +19,7 @@ description: Use when asked to check for or apply updates to OTP Router dependen
 ## Select and apply
 
 - Check the registry, official release notes, and migration guides for the installed-to-target transition. Choose the newest stable supported set; report blocked upgrades and their constraints.
-- Upgrade coupled packages together: `effect` with every `@effect/*` package and `@effect/tsgo`, matched to the same release set; `vitest` with `@effect/vitest` and `vite`; `oxlint` with `oxlint-tsgolint` and `oxlint-plugin-effect`; `typescript` with `@types/node` for the CI Node line; `rolldown` with `rolldown-plugin-dts`; `pg-boss` with its patch.
+- Upgrade coupled packages together: `effect` with every `@effect/*` package and `@effect/tsgo`, matched to the same release set; `vitest` with `@effect/vitest` and `vite`; `oxlint` with `oxlint-tsgolint` and `oxlint-plugin-effect`; `typescript` with `@types/node` for the CI Node line; `rolldown` with `rolldown-plugin-dts`.
 - Check programmatic consumers separately from CLIs: `oxlint.config.ts`, Vitest configs, the `@effect/language-service` options in `tsconfig.base.json` (read by `effect-tsgo`), and `packages/client/scripts` load typed APIs. CLI compatibility does not prove API compatibility. Check installed types or version-matched docs before adapting Effect code.
 - Pin exact versions (no ranges) and regenerate the lockfile with `pnpm install`; never hand-edit it. Do not force incompatibilities through overrides or peer-dependency bypasses. Keep `allowBuilds` explicit for new install scripts.
 - Pin action upgrades to the release's full commit SHA, verified against the tagged release.

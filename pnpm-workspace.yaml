@@ -5,6 +5,5 @@ packages:
 allowBuilds:
   "@parcel/watcher": false
   msgpackr-extract: false
-patchedDependencies:
-  # Restore declarations omitted from the published package; copied from its matching source tag.
-  pg-boss@12.38.0: patches/pg-boss@12.38.0.patch
+minimumReleaseAgeExclude:
+  - rolldown-plugin-dts@0.30.5

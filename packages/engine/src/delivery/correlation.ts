@@ -3,7 +3,7 @@ import type { CryptoConfig } from "../crypto.js";
 import { Data, Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { CorrelationReference } from "../providers/contract.js";
-import { rows } from "../database/query.js";
+import { rows, single } from "../database/query.js";
 
 export class CorrelationConflict extends Data.TaggedError("CorrelationConflict")<{}> {}
 export const attemptReference = (id: string) => `attempt:${id}`;
@@ -35,7 +35,10 @@ export const findCorrelation = (providerId: string, reference: string) =>
 export const registerCorrelation = (providerId: string, reference: string, attemptId: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO otp_router.provider_correlations(provider_instance_id,reference,attempt_id) VALUES (${providerId},${reference},${attemptId}) ON CONFLICT DO NOTHING`;
-    if ((yield* findCorrelation(providerId, reference)) !== attemptId)
-      return yield* Effect.fail(new CorrelationConflict());
+    const stored = yield* single(
+      Schema.Struct({ attempt_id: Schema.String }),
+      sql`INSERT INTO otp_router.provider_correlations(provider_instance_id,reference,attempt_id) VALUES (${providerId},${reference},${attemptId})
+        ON CONFLICT (provider_instance_id,reference) DO SELECT RETURNING attempt_id`,
+    );
+    if (stored.attempt_id !== attemptId) return yield* Effect.fail(new CorrelationConflict());
   });

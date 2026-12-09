@@ -17,11 +17,11 @@ Server Releases include OpenAPI, an image digest reference, and SHA-256 checksum
 
 Versions below `1.0.0` may break compatibility. Release notes must identify supported client/server pairings and upgrade steps for breaking changes. Schema changes follow the [database upgrade procedure](operations.md#database-upgrades). Deployment requirements belong in the [operations guide](operations.md).
 
-## Server 0.4.0
+## Server 0.5.0 and client 0.4.0
 
-Client `0.3.0` supports server `0.4.0` and `0.3.0` through the same `/v1` HTTP contract. Server `0.4.0` adds the [deployment option to disable recipient guess quotas](configuration.md#recipient-guess-quota).
+Client `0.4.0` supports server `0.5.0` through the same `/v1` HTTP contract. Both require Node.js 26.14.0 or newer and move to Effect 4.2.1.
 
-Server `0.4.0` requires a fresh PostgreSQL database. It installs the `runtime-model-v4` baseline directly and rejects previous and unknown baselines. Follow the [database replacement procedure](operations.md#database-upgrades) and provision the new database before switching traffic.
+Server `0.5.0` requires PostgreSQL 19 or newer and a fresh database. It installs the `runtime-model-v5` baseline directly, rejects previous and unknown baselines, and refuses older PostgreSQL servers. pg-boss 12.41.0 installs its own schema in the new database. Follow the [database replacement procedure](operations.md#database-upgrades) on a PostgreSQL 19 server and provision the new database before switching traffic.
 
 ## Changelog
 
@@ -56,14 +56,14 @@ Use [npm's setup guide](https://docs.npmjs.com/trusted-publishers/) or [trust co
 Before merging:
 
 ```sh
-npm install --global npm@12.2.1
+npm install --global npm@12.2.3
 pnpm install --frozen-lockfile
 pnpm check
 pnpm test
 pnpm --filter @otp-router/client pack:check
 ```
 
-Confirm CI passes on Node 26.12.1 and image smoke tests pass on Linux amd64/arm64. Confirm npm trusted publishing and GHCR access are configured. Tests use fake or mocked providers; live delivery requires [provider validation](provider-setup.md).
+Confirm CI passes on Node 26.14.0 and image smoke tests pass on Linux amd64/arm64. Confirm npm trusted publishing and GHCR access are configured. Tests use fake or mocked providers; live delivery requires [provider validation](provider-setup.md).
 
 For each published component, verify its Release and artifacts: server assets and anonymous image pulls, or client installation in a clean project. Confirm registry channel tags resolve to the intended versions.
 
