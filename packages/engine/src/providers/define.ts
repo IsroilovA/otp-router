@@ -7,6 +7,7 @@ import {
   ProviderContractVersion,
   ProviderInstance,
   type ProviderDefinition,
+  type ProviderInstanceId,
   type ReadyProvider,
 } from "./contract.js";
 import {
@@ -38,6 +39,7 @@ type ProviderSpecification<A, AI, S, SI, C, CI, E, EI, T extends Schema.Json, TI
   readonly executionSchema: Schema.Codec<E, EI>;
   readonly templateSchema: Schema.Codec<T, TI> | null;
   readonly create: (config: {
+    readonly instanceId: ProviderInstanceId;
     readonly identity: A;
     readonly secrets: S;
     readonly execution: E;
@@ -116,7 +118,11 @@ export const defineProvider = <
           }
           const schema = specification.templateSchema;
           if (schema !== null) yield* validateAllTemplates(schema, options.templates);
-          const behavior = specification.create({ ...settings, secrets });
+          const behavior = specification.create({
+            instanceId: options.instanceId,
+            ...settings,
+            secrets,
+          });
           return {
             ...readyMetadata(specification, options, sendTimeoutMs),
             ...behavior,

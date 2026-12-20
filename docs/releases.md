@@ -27,6 +27,8 @@ Server `0.8.0` requires a fresh database: it uses the `runtime-model-v7` baselin
 Changes that operators and adapter authors can observe:
 
 - Custom adapter definitions are validated at startup. Malformed diagnostic codes or constraints fail with `invalid_provider_registration` instead of failing when a provider is constructed.
+- Play Mobile no longer accepts an `endpoint` execution setting; it always sends to the official API. Telegram no longer accepts `callbackUrl`: register `makeTelegramDefinition({ callbackBaseUrl })` instead of `TelegramProvider`. Administrators who can edit instances can therefore no longer redirect credentials, codes, or delivery reports.
+- Provider callbacks run at most four at a time per process and return 503 when they cannot finish within ten seconds. Clients have 10 seconds to send headers and 30 seconds to send a complete request.
 - History reads are bounded by the database timeouts of other requests, and return `temporarily_unavailable` when they exceed them.
 - A queued send that needs no authorization now resumes after a project block ends. Earlier versions left it queued.
 - Accounts and instances no longer have their own usage records. Limits apply to recipients, projects, shared allowance scopes, and the deployment.

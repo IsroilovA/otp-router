@@ -23,10 +23,6 @@ const PlayMobileConfigurationSchema = Schema.Struct({
   username: Schema.NonEmptyString,
   password: Schema.RedactedFromValue(Schema.NonEmptyString),
   originator: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(11))),
-  endpoint: Schema.String.pipe(
-    Schema.check(Schema.isPattern(/^https:\/\//)),
-    Schema.withDecodingDefaultType(Effect.succeed("https://send.smsxabar.uz/broker-api/send")),
-  ),
 });
 export type PlayMobileConfiguration = typeof PlayMobileConfigurationSchema.Type;
 
@@ -144,7 +140,7 @@ const send = (
       "utf8",
     ).toString("base64");
     const response = yield* postJson(transport, {
-      url: config.endpoint,
+      url: "https://send.smsxabar.uz/broker-api/send",
       authorization: `Basic ${credentials}`,
       contentType: "application/json; charset=utf-8",
       body,
@@ -202,7 +198,6 @@ export const makePlayMobileDefinition = (
     callbackSecretsSchema: Schema.Struct({}),
     executionSchema: Schema.Struct({
       originator: PlayMobileConfigurationSchema.fields.originator,
-      endpoint: PlayMobileConfigurationSchema.fields.endpoint,
     }),
     templateSchema: PlayMobileTemplateSchema,
     create: ({ identity, secrets, execution }) => {

@@ -68,7 +68,8 @@ export const serveApplication = (config: Effect.Success<ReturnType<typeof loadCo
       }),
     );
     const makeServer = () => {
-      const server = createServer();
+      // Bodies are small; Node's five-minute default lets slow clients hold connections.
+      const server = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 });
       servers.push(server);
       return server;
     };

@@ -40,13 +40,27 @@ const TelegramConfigurationSchema = Schema.Struct({
   ),
   apiToken: Schema.RedactedFromValue(Schema.NonEmptyString),
   senderUsername: Schema.optional(Schema.NonEmptyString),
-  callbackUrl: Schema.optional(Schema.String.pipe(Schema.check(Schema.isPattern(/^https:\/\//)))),
   callbackMaxAgeSeconds: Schema.Int.pipe(
     Schema.check(Schema.isBetween({ minimum: 30, maximum: 3_600 })),
     Schema.withDecodingDefaultType(Effect.succeed(300)),
   ),
 });
 export type TelegramConfiguration = typeof TelegramConfigurationSchema.Type;
+
+const CallbackBaseUrl = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const url = URL.parse(value);
+    return (
+      url !== null &&
+      url.protocol === "https:" &&
+      url.username === "" &&
+      url.password === "" &&
+      url.search === "" &&
+      url.hash === "" &&
+      !value.endsWith("/")
+    );
+  }),
+);
 
 const TelegramSuccessSchema = Schema.Struct({
   ok: Schema.Literal(true),
@@ -176,7 +190,7 @@ const mapTelegramError = (error: string): ProviderSendError => {
 
 const send = (
   transport: HttpTransport,
-  config: TelegramConfiguration,
+  config: TelegramConfiguration & { readonly callbackUrl: string },
   input: ProviderSendInput,
 ): Effect.Effect<SendAccepted, ProviderSendError> =>
   Effect.gen(function* () {
@@ -195,9 +209,9 @@ const send = (
       code: input.code,
       ttl,
       payload: input.attemptId,
+      callback_url: config.callbackUrl,
     };
     if (config.senderUsername !== undefined) body["sender_username"] = config.senderUsername;
-    if (config.callbackUrl !== undefined) body["callback_url"] = config.callbackUrl;
     const response = yield* postJson(transport, {
       url: "https://gatewayapi.telegram.org/sendVerificationMessage",
       authorization: `Bearer ${Redacted.value(config.apiToken)}`,
@@ -242,10 +256,16 @@ const metadata = {
   idempotency: { supported: false },
 } as const;
 
+/**
+ * Delivery reports carry the recipient, so trusted deployment code fixes their destination.
+ * Each instance reports to `<callbackBaseUrl>/<instance ID>`. Throws on an invalid base URL.
+ */
 export const makeTelegramDefinition = (
+  options: { readonly callbackBaseUrl: string },
   transport: HttpTransport = fetchTransport,
-): ProviderDefinition =>
-  defineProvider({
+): ProviderDefinition => {
+  const callbackBaseUrl = Schema.decodeSync(CallbackBaseUrl)(options.callbackBaseUrl);
+  return defineProvider({
     ...metadata,
     schemaVersion: "1",
     identitySchema: Schema.Struct({ account: Schema.NonEmptyString }),
@@ -254,7 +274,6 @@ export const makeTelegramDefinition = (
     executionSchema: Schema.Struct({
       deliveryTtlSeconds: TelegramConfigurationSchema.fields.deliveryTtlSeconds,
       senderUsername: TelegramConfigurationSchema.fields.senderUsername,
-      callbackUrl: TelegramConfigurationSchema.fields.callbackUrl,
       callbackMaxAgeSeconds: TelegramConfigurationSchema.fields.callbackMaxAgeSeconds,
     }),
     templateSchema: null,
@@ -262,8 +281,13 @@ export const makeTelegramDefinition = (
       ({ identity, callbackSecrets, execution }) =>
       (input) =>
         callbackEvent(input, { ...identity, ...callbackSecrets, ...execution }),
-    create: ({ identity, secrets, execution }) => {
-      const config = { ...identity, ...secrets, ...execution };
+    create: ({ instanceId, identity, secrets, execution }) => {
+      const config = {
+        ...identity,
+        ...secrets,
+        ...execution,
+        callbackUrl: `${callbackBaseUrl}/${instanceId}`,
+      };
       return {
         resolveTemplate: (candidates) =>
           resolveNoTemplate(candidates).pipe(
@@ -276,5 +300,4 @@ export const makeTelegramDefinition = (
       };
     },
   });
-
-export const TelegramProvider = makeTelegramDefinition();
+};

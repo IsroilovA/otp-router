@@ -1535,19 +1535,22 @@ describe("PostgreSQL integration", () => {
   it("falls back from Telegram rejection without changing the code or deadline", async () => {
     const harness = currentRuntime();
     const requests: HttpRequest[] = [];
-    const telegram = makeTelegramDefinition({
-      execute: (request) =>
-        Effect.sync(() => {
-          requests.push(request);
-          return {
-            status: 400,
-            headers: {},
-            body: new TextEncoder().encode(
-              JSON.stringify({ ok: false, error: "PHONE_NUMBER_NOT_AVAILABLE" }),
-            ),
-          };
-        }),
-    });
+    const telegram = makeTelegramDefinition(
+      { callbackBaseUrl: "https://router.example/webhooks" },
+      {
+        execute: (request) =>
+          Effect.sync(() => {
+            requests.push(request);
+            return {
+              status: 400,
+              headers: {},
+              body: new TextEncoder().encode(
+                JSON.stringify({ ok: false, error: "PHONE_NUMBER_NOT_AVAILABLE" }),
+              ),
+            };
+          }),
+      },
+    );
     const context = await Effect.runPromise(
       Effect.scoped(
         Layer.build(

@@ -36,6 +36,7 @@ const jsonResponse = (status: number, body: Schema.Json): HttpResponse => ({
 
 const instanceId = Schema.decodeSync(ProviderInstanceIdSchema)("provider-1");
 const locale = Schema.decodeSync(LocaleSchema)("en");
+const telegramOptions = { callbackBaseUrl: "https://router.example/webhooks" };
 const attemptId = Schema.decodeSync(AttemptIdSchema)("018f47cb-5395-7c24-9d99-920f5538b168");
 const sendInput = (template: Schema.Json = null): ProviderSendInput => ({
   operationId: Schema.decodeSync(OperationIdSchema)("018f47cb-5395-7c24-9d99-920f5538b167"),
@@ -165,7 +166,9 @@ it("rejects invalid provider and template configuration before use", () => {
     ),
   ).toBe(true);
   expect(
-    Exit.isFailure(Schema.decodeExit(makeTelegramDefinition().secretsSchema)({ apiToken: "" })),
+    Exit.isFailure(
+      Schema.decodeExit(makeTelegramDefinition(telegramOptions).secretsSchema)({ apiToken: "" }),
+    ),
   ).toBe(true);
   expect(
     Exit.isFailure(
@@ -192,7 +195,7 @@ it("rejects invalid provider and template configuration before use", () => {
 it.effect("does not retry a failed provider transport", () =>
   Effect.gen(function* () {
     let calls = 0;
-    const definition = makeTelegramDefinition({
+    const definition = makeTelegramDefinition(telegramOptions, {
       execute: () => {
         calls += 1;
         return Effect.fail(new HttpTransportError({ reason: "request_failed" }));
@@ -228,11 +231,11 @@ it.effect(
             return response;
           }),
       };
-      const definition = makeTelegramDefinition(transport);
+      const definition = makeTelegramDefinition(telegramOptions, transport);
       const config = {
         identity: { account: "telegram" },
         secrets: { apiToken: "telegram-secret" },
-        execution: { callbackUrl: "https://router.example/callbacks/telegram" },
+        execution: {},
       };
       const provider = yield* build(definition, config);
       expect(
@@ -245,7 +248,7 @@ it.effect(
         phone_number: "+998901234567",
         code: "012345",
         payload: attemptId,
-        callback_url: "https://router.example/callbacks/telegram",
+        callback_url: "https://router.example/webhooks/provider-1",
       });
 
       const request = sendInput((yield* provider.resolveTemplate([locale])).template);
@@ -298,7 +301,7 @@ it.effect(
 
 it.effect("authenticates and normalizes Telegram delivery reports", () =>
   Effect.gen(function* () {
-    const definition = makeTelegramDefinition({
+    const definition = makeTelegramDefinition(telegramOptions, {
       execute: () => Effect.fail(new HttpTransportError({ reason: "request_failed" })),
     });
     const config = {
@@ -520,6 +523,7 @@ it.effect(
       const resolved = yield* provider.resolveTemplate([locale]);
       const accepted = yield* provider.send(sendInput(resolved.template));
       expect(accepted.providerRequestId).toMatch(/^otp[0-9a-f]{17}$/u);
+      expect(requests[0]?.url).toBe("https://send.smsxabar.uz/broker-api/send");
       const sent = JSON.parse(decode(requests[0]?.body ?? new Uint8Array())) as unknown;
       expect(sent).toMatchObject({
         messages: [
@@ -563,7 +567,7 @@ it.effect(
 it.effect("caps Telegram delivery TTL by saved settings and remaining lifetime", () =>
   Effect.gen(function* () {
     const bodies: unknown[] = [];
-    const definition = makeTelegramDefinition({
+    const definition = makeTelegramDefinition(telegramOptions, {
       execute: (request) =>
         Effect.sync(() => {
           bodies.push(JSON.parse(decode(request.body)) as unknown);

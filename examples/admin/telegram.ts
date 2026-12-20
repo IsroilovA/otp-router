@@ -5,9 +5,11 @@ const required = (name: string) => {
   if (value === undefined || value.length === 0) throw new Error(`Set ${name}`);
   return value;
 };
-const administrator = createAdminClient({
-  baseUrl: process.env["OTP_ROUTER_URL"] ?? "http://127.0.0.1:3000",
-  bearerToken: required("OTP_ROUTER_ADMIN_KEY"),
+const baseUrl = process.env["OTP_ROUTER_URL"] ?? "http://127.0.0.1:3000";
+const administrator = createAdminClient({ baseUrl, bearerToken: required("OTP_ROUTER_ADMIN_KEY") });
+const credentials = createAdminClient({
+  baseUrl,
+  bearerToken: required("OTP_ROUTER_CREDENTIALS_KEY"),
 });
 const token = required("OTP_ROUTER_TELEGRAM_TOKEN");
 const account = "demo-telegram";
@@ -34,10 +36,7 @@ const commands: readonly RuntimeCommandDto[] = [
       scopeIds: [],
       settings: {
         label: "Telegram",
-        execution: {
-          deliveryTtlSeconds: 60,
-          callbackUrl: required("OTP_ROUTER_TELEGRAM_CALLBACK_URL"),
-        },
+        execution: { deliveryTtlSeconds: 60 },
         templates: {},
         sendTimeoutMs: 10000,
       },
@@ -97,5 +96,7 @@ await administrator.createProject(
 // These stable keys are for initial provisioning. Persist the exact command/key
 // pair for retries; use a new key and current revision for subsequent edits.
 for (const [index, command] of commands.entries())
-  await administrator.mutateRuntime(command, { idempotencyKey: `provision-telegram-v1-${index}` });
+  await (command.action === "rotate" ? credentials : administrator).mutateRuntime(command, {
+    idempotencyKey: `provision-telegram-v1-${index}`,
+  });
 process.stdout.write(`Provisioned policy ${policy}. No messages sent.\n`);

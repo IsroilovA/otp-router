@@ -17,6 +17,9 @@ services:
         read_only: true
         bind:
           create_host_path: false
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "127.0.0.1:${OTP_ROUTER_PORT:-3000}:3000"
     depends_on:

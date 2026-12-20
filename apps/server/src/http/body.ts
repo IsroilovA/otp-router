@@ -16,8 +16,13 @@ interface BodyState {
 export const readBody = (
   request: HttpServerRequest.HttpServerRequest,
   limit: number,
-): Effect.Effect<Uint8Array, BodyTooLarge | InvalidRequest> =>
-  request.stream.pipe(
+): Effect.Effect<Uint8Array, BodyTooLarge | InvalidRequest> => {
+  const length = request.headers["content-length"];
+  if (length !== undefined) {
+    if (!/^[0-9]+$/.test(length)) return Effect.fail(new InvalidRequest());
+    if (Number(length) > limit) return Effect.fail(new BodyTooLarge());
+  }
+  return request.stream.pipe(
     Stream.runFoldEffect<BodyState, Uint8Array, BodyTooLarge, never>(
       () => ({ size: 0, chunks: [] }),
       (state, chunk) => {
@@ -38,18 +43,14 @@ export const readBody = (
     }),
     Effect.mapError((error) => (error instanceof BodyTooLarge ? error : new InvalidRequest())),
   );
+};
 
 const mediaType = (request: HttpServerRequest.HttpServerRequest): string =>
   (request.headers["content-type"] ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
 
 const validateApplicationHeaders = (
   request: HttpServerRequest.HttpServerRequest,
-): Effect.Effect<void, BodyTooLarge | InvalidRequest> => {
-  const length = request.headers["content-length"];
-  if (length !== undefined) {
-    if (!/^[0-9]+$/.test(length)) return Effect.fail(new InvalidRequest());
-    if (Number(length) > APPLICATION_BODY_LIMIT) return Effect.fail(new BodyTooLarge());
-  }
+): Effect.Effect<void, InvalidRequest> => {
   if (mediaType(request) !== "application/json") return Effect.fail(new InvalidRequest());
   const encoding = request.headers["content-encoding"]?.trim().toLowerCase();
   if (encoding !== undefined && encoding !== "identity") return Effect.fail(new InvalidRequest());
