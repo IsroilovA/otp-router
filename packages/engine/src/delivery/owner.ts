@@ -1,4 +1,4 @@
-import type { Operation } from "./records.js";
+import type { LockedOperation } from "./work.js";
 import type { Snapshot } from "./contracts.js";
 import { Context, type Effect, type Schema, type Cause } from "effect";
 import type { PgClient } from "@effect/sql-pg";
@@ -26,7 +26,7 @@ type OwnerEffect<A> = Effect.Effect<
 export class DeliveryOwner extends Context.Service<
   DeliveryOwner,
   {
-    readonly synchronize: (operation: Operation) => OwnerEffect<void>;
-    readonly publish: (operation: Operation, time: Date, delivery: Snapshot) => OwnerEffect<void>;
+    readonly synchronize: (locked: LockedOperation) => OwnerEffect<void>;
+    readonly publish: (locked: LockedOperation, delivery: Snapshot) => OwnerEffect<void>;
   }
 >()("otp-router/DeliveryOwner") {}

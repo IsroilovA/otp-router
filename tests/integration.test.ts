@@ -31,7 +31,7 @@ import { rows, single } from "../packages/engine/src/database/query.js";
 import type { DeliveryInput } from "../packages/engine/src/delivery/input.js";
 import { ingestEvents } from "../packages/engine/src/delivery/callbacks.js";
 import { requestDelivery } from "../packages/engine/src/challenges/deliver.js";
-import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { dispatch, reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { recordOutcome } from "../packages/engine/src/delivery/outcomes.js";
 import { testWebHandler } from "./http.js";
 import {
@@ -681,7 +681,7 @@ describe("PostgreSQL integration", () => {
     const identity = operationIdentity(
       currentRuntime().configuration.settings.crypto.deploymentId,
       "demo",
-      { name: "cancel", target: challengeId, key: operationKey },
+      { name: "managed:cancel", target: challengeId, key: operationKey },
     );
     const acquired = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -921,7 +921,7 @@ describe("PostgreSQL integration", () => {
     const challengeId = challengeIdFrom(created);
     const code = await readCode(challengeId);
     const oldJob = await fetchJob();
-    expect(await harness.run(dispatchGate(harness.configuration, oldJob.data))).toBeDefined();
+    expect(await harness.run(reserveDispatch(harness.configuration, oldJob.data))).toBeDefined();
 
     await Promise.all([
       Effect.runPromise(
@@ -1131,7 +1131,7 @@ describe("PostgreSQL integration", () => {
     const identity = operationIdentity(
       currentRuntime().configuration.settings.crypto.deploymentId,
       "demo",
-      { name: "deliver", target: challengeId, key: operationKey },
+      { name: "managed:deliver", target: challengeId, key: operationKey },
     );
     expect(
       await query(
@@ -1188,7 +1188,7 @@ describe("PostgreSQL integration", () => {
       failure: { code: "rate_limited" },
     });
     const identity = operationIdentity(config.settings.crypto.deploymentId, "demo", {
-      name: "deliver",
+      name: "managed:deliver",
       target: challengeId,
       key: operationKey,
     });
@@ -2233,7 +2233,7 @@ describe("PostgreSQL integration", () => {
     const created = await create("stale-invalid-recipient");
     const challengeId = challengeIdFrom(created);
     const oldJob = await fetchJob();
-    const reserved = await harness.run(dispatchGate(harness.configuration, oldJob.data));
+    const reserved = await harness.run(reserveDispatch(harness.configuration, oldJob.data));
     expect(reserved?.providerId).toBe("fake-primary");
     await harness.run(
       harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second' WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
@@ -2821,7 +2821,7 @@ describe("PostgreSQL integration", () => {
           }).pipe(Effect.provide(owner)),
         ),
       );
-    const denied = await currentRuntime().run(challengeStatus(limited, firstId));
+    const denied = await currentRuntime().run(challengeStatus(limited, "demo", firstId));
     expectVerifyForecast(denied.body, "rate_limited");
     const blocked = {
       _tag: "Failure",
@@ -2836,7 +2836,7 @@ describe("PostgreSQL integration", () => {
       expect(result).not.toHaveProperty(["failure", "retryAt"]);
     }
     const disabled = withSettings({ recipientGuessLimit15m: null });
-    const reopened = await currentRuntime().run(challengeStatus(disabled, firstId));
+    const reopened = await currentRuntime().run(challengeStatus(disabled, "demo", firstId));
     expect(reopened.body).toMatchObject({ revision: denied.body.revision + 1 });
     expect(reopened.body.actions).toEqual({
       ...denied.body.actions,
@@ -2887,7 +2887,7 @@ describe("PostgreSQL integration", () => {
           const requestId = randomUUID();
           const result = await harness.run(verify(guess, requestId));
           expect(result.outcome).toBe("incorrect_code");
-          const snapshot = (await harness.run(challengeStatus(config, challengeId))).body;
+          const snapshot = (await harness.run(challengeStatus(config, "demo", challengeId))).body;
           expect(result.body).toMatchObject({
             error: {
               code: "incorrect_code",
@@ -3286,7 +3286,7 @@ it.each([
     if (phase !== "creation") await dispatchNext(config);
     expect(blocked.sends).toHaveLength(0);
     expect(delivered.sends).toHaveLength(1);
-    const status = await harness.run(challengeStatus(config, challengeId));
+    const status = await harness.run(challengeStatus(config, "demo", challengeId));
     expect(status.body).toMatchObject({ state: "accepted" });
     expect(await harness.queue.fetch(deliveryQueue)).toHaveLength(0);
     expect(

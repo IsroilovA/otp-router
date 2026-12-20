@@ -3,8 +3,8 @@ import type { RuntimeConfiguration } from "../config/config.js";
 import { DomainError } from "../errors.js";
 import { deliveryWindowFits } from "../providers/timing.js";
 import { type Policy, type ResourceData, type RuntimeCommand } from "./contracts.js";
-import { providerConfiguration } from "./providers.js";
-import { type ResourceRecord, resource } from "./store.js";
+import { loadSendAccounts, providerConfiguration } from "./providers.js";
+import { findAccount, findInstance, isRetired, type ResourceRecord, resource } from "./store.js";
 
 export const invalidRuntime = () => new DomainError({ code: "invalid_request" });
 export const validateJson = (schema: Schema.Codec<unknown, unknown>, value: unknown) =>
@@ -26,9 +26,8 @@ const validateInstance = (
   data: Extract<typeof ResourceData.Type, { kind: "instance" }>,
 ) =>
   Effect.gen(function* () {
-    const account = yield* resource("account", data.accountId);
-    if (account.data.kind !== "account" || account.state === "retired")
-      return yield* invalidRuntime();
+    const account = yield* findAccount(data.accountId);
+    if (isRetired(account)) return yield* invalidRuntime();
     const adapter = yield* accountAdapter(config, account.data);
     yield* validateJson(adapter.executionSchema, data.settings.execution);
     if (adapter.templateSchema !== null)
@@ -38,10 +37,8 @@ const validateInstance = (
 const validatePolicyProviders = (config: RuntimeConfiguration, policy: Policy) =>
   Effect.gen(function* () {
     for (const id of policy.providerInstanceIds) {
-      const instance = yield* resource("instance", id);
-      if (instance.data.kind !== "instance") return yield* invalidRuntime();
-      const account = yield* resource("account", instance.data.accountId);
-      if (account.data.kind !== "account") return yield* invalidRuntime();
+      const instance = yield* findInstance(id);
+      const account = yield* findAccount(instance.data.accountId);
       const adapter = yield* accountAdapter(config, account.data);
       if (
         !deliveryWindowFits(
@@ -124,12 +121,15 @@ export const updatedData = (
 export const validateEnable = (config: RuntimeConfiguration, record: ResourceRecord) =>
   Effect.gen(function* () {
     yield* validateData(config, record.data);
-    if (record.data.kind === "account" && record.send_version === null)
-      return yield* invalidRuntime();
-    if (record.data.kind === "instance")
-      yield* providerConfiguration(config, yield* resource("account", record.data.accountId), {
-        instanceId: record.id,
-        revision: record.configuration_revision,
-        settings: record.data.settings,
-      }).pipe(Effect.mapError(invalidRuntime));
+    if ("send_version" in record && record.send_version === null) return yield* invalidRuntime();
+    if (record.data.kind === "instance" && "configuration_revision" in record)
+      yield* providerConfiguration(
+        config,
+        (yield* loadSendAccounts([record.data.accountId])).get(record.data.accountId),
+        {
+          instanceId: record.id,
+          revision: record.configuration_revision,
+          settings: record.data.settings,
+        },
+      ).pipe(Effect.mapError(invalidRuntime));
   });

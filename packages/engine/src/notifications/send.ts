@@ -93,11 +93,9 @@ export const recoverNotifications = transaction(
       Schema.Struct({ event_id: Schema.String }),
       sql`SELECT event_id FROM otp_router.notifications WHERE (state = 'pending' AND next_attempt_at <= otp_router.now()) OR (state = 'delivering' AND lease_until <= otp_router.now()) ORDER BY next_attempt_at LIMIT 1000`,
     );
-    if (due.length !== 0)
-      yield* enqueueNotifications(
-        due.map((row) => row.event_id),
-        yield* databaseTime,
-      );
+    if (due.length === 0) return;
+    const occurredAt = yield* databaseTime;
+    yield* enqueueNotifications(due.map((row) => ({ id: row.event_id, occurredAt })));
   }),
 );
 export const replayNotification = (id: string) =>

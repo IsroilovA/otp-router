@@ -17,8 +17,7 @@ import { DatabaseBaselineLive } from "./database/baseline.js";
 import { validateStoredKeys, validateDeploymentIdentity } from "./database/compatibility.js";
 import { ProviderCallbacksLive } from "./delivery/provider-callbacks.js";
 import { replayNotification } from "./notifications/send.js";
-import { makeQueueLayer, type Queue } from "./queue/client.js";
-import { initializeQueues } from "./queue/jobs.js";
+import { makeQueueLayer, Queue } from "./queue/client.js";
 import { drainJobs, startWorkers } from "./worker/run.js";
 
 const makeControl = Effect.gen(function* () {
@@ -79,7 +78,7 @@ export const makeEngineLayer = (options: {
           background: options.jobExecution !== "drain",
         }),
       );
-      yield* initializeQueues.pipe(Effect.provide(queue));
+      yield* Effect.flatMap(Queue, ({ initialize }) => initialize).pipe(Effect.provide(queue));
       const dependencies = Layer.succeedContext(
         Context.merge(database, queue).pipe(Context.add(RouterConfig, options.configuration)),
       );

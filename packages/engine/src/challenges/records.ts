@@ -1,7 +1,6 @@
 import { Schema } from "effect";
 import { Snapshot } from "./contracts.js";
 import { Digest } from "../crypto.js";
-import { Operation } from "../delivery/records.js";
 export const Challenge = Schema.Struct({
   id: Schema.String,
   operation_id: Schema.String,
@@ -12,7 +11,6 @@ export const Challenge = Schema.Struct({
   incorrect_guesses: Schema.Int,
   public_revision: Schema.Int,
   public_snapshot: Schema.NullOr(Snapshot),
-  delivery: Operation,
 });
 export type Challenge = typeof Challenge.Type;
 export const Secrets = Schema.Struct({ challenge_id: Schema.String, verifier: Digest });

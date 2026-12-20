@@ -1,79 +1,85 @@
-import { suppressPendingAttempts, transitionAttempts } from "./attempts.js";
-import { appendEvidence } from "./evidence.js";
-import { changed } from "./changes.js";
 import { deliveryTransaction as transaction } from "./transaction.js";
+import { lockProject } from "../projects/store.js";
 import { SqlClient } from "effect/sql";
 import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
-import { databaseTime } from "../database/transaction.js";
-import { expire, findOperation, findAttempt } from "./store.js";
-import type { Operation, Attempt } from "./records.js";
-import { availableProviders, intentEligible, nextProvider } from "./eligibility.js";
+import { lockOperation } from "./store.js";
+import { findAttemptReference, findIntent, routeFacts } from "./read.js";
+import type { Attempt } from "./records.js";
+import { availableProviders, intentEligible, loadSendFacts, nextProvider } from "./eligibility.js";
 import { schedule } from "./schedule.js";
 import { decideOutcome, type Outcome } from "./decision.js";
+import {
+  appendEvidence,
+  requireAttempt,
+  routeStep,
+  sendCount,
+  suppressPendingAttempts,
+  transitionAttempt,
+  updateOperation,
+  type LockedOperation,
+} from "./work.js";
 
 export type { Outcome } from "./decision.js";
 
-export const mergeLockedOutcome = (
+const advance = (config: RuntimeConfiguration, locked: LockedOperation, failed: Attempt) =>
+  Effect.gen(function* () {
+    const { operation, time } = locked;
+    const { policy } = operation.snapshot;
+    if (policy.fallback !== "confirmed_failure" || sendCount(locked) >= policy.maxSends) return;
+    const route = yield* routeFacts(locked);
+    const intent = yield* findIntent(failed.intent_id);
+    if (!intentEligible(route, intent)) return;
+    const facts = yield* loadSendFacts(config.settings, operation.recipient_token, { route, time });
+    const next = nextProvider(availableProviders(facts, operation, intent), failed.route_position, {
+      earliest: time,
+      expiresAt: operation.expires_at,
+    });
+    if (next === undefined || next.retryAt !== undefined) return;
+    yield* schedule(locked, {
+      position: next.position,
+      reason: "fallback",
+      intentId: failed.intent_id,
+    });
+  });
+export const mergeOutcome = (
   config: RuntimeConfiguration,
-  operation: Operation,
-  delivery: Attempt,
+  locked: LockedOperation,
+  attemptId: string,
   outcome: Outcome,
 ) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const time = yield* databaseTime;
-    yield* appendEvidence(operation, delivery, outcome, time);
-    const decision = decideOutcome(operation, delivery, outcome);
-    if (outcome.retryAt !== undefined)
-      yield* sql`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES (${delivery.provider_instance_id},${outcome.retryAt}) ON CONFLICT (provider_instance_id) DO UPDATE SET retry_at = GREATEST(provider_restrictions.retry_at,EXCLUDED.retry_at)`;
-    if (!decision.applies) {
-      if (outcome.notInvoked === true)
-        yield* transitionAttempts(
-          sql`UPDATE otp_router.delivery_attempts SET invocation = 'not_invoked' WHERE id = ${delivery.id} RETURNING id`,
-        );
-      return;
+    const attempt = appendEvidence(locked, yield* requireAttempt(locked, attemptId), outcome);
+    const { operation } = locked;
+    const decision = decideOutcome(operation, attempt, outcome);
+    if (outcome.retryAt !== undefined) {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO otp_router.provider_restrictions(provider_instance_id,retry_at) VALUES (${routeStep(locked, attempt).providerInstanceId},${outcome.retryAt}) ON CONFLICT (provider_instance_id) DO UPDATE SET retry_at = GREATEST(provider_restrictions.retry_at,EXCLUDED.retry_at)`;
     }
-    const evidence = decision.evidence;
-    yield* transitionAttempts(
-      sql`UPDATE otp_router.delivery_attempts SET invocation = ${outcome.notInvoked === true ? "not_invoked" : delivery.invocation}, state = ${evidence.state}, acceptance = ${evidence.acceptance}, failure_category = ${evidence.failure_category}, diagnostic_code = ${evidence.diagnostic_code} WHERE id = ${delivery.id} RETURNING *`,
+    const invocation = outcome.notInvoked === true ? "not_invoked" : attempt.invocation;
+    const next = transitionAttempt(
+      locked,
+      attempt,
+      decision.applies ? { invocation, ...decision.evidence } : { invocation },
     );
-    if (operation.state === "active" && decision.changed) yield* changed(operation.id);
+    if (!decision.applies) return;
+    if (operation.state === "active" && decision.changed) locked.stale = true;
     if (decision.stopAutomatic)
-      yield* sql`UPDATE otp_router.delivery_operations SET automatic_stopped = true, recipient_invalid = ${decision.recipientInvalid} WHERE id = ${operation.id}`;
-    if (decision.suppressPending === "all") yield* suppressPendingAttempts(operation.id);
-    else if (decision.suppressPending === "fallback")
-      yield* suppressPendingAttempts(operation.id, "fallback");
-    if (
-      decision.advance &&
-      operation.snapshot.policy.fallback === "confirmed_failure" &&
-      (yield* intentEligible(delivery.intent_id))
-    ) {
-      const next = nextProvider(
-        yield* availableProviders(config, operation, time, delivery.intent_id),
-        delivery.route_position,
-        { earliest: time, expiresAt: operation.expires_at },
-      );
-      if (
-        next !== undefined &&
-        next.retryAt === undefined &&
-        operation.send_count < operation.snapshot.maxSends
-      )
-        yield* schedule(operation, next.position, "fallback", {
-          time,
-          intentId: delivery.intent_id,
-        });
-    }
+      updateOperation(locked, {
+        automatic_stopped: true,
+        recipient_invalid: decision.recipientInvalid,
+      });
+    if (decision.suppressPending === "all") suppressPendingAttempts(locked);
+    else if (decision.suppressPending === "fallback") suppressPendingAttempts(locked, "fallback");
+    if (decision.advance) yield* advance(config, locked, next);
   });
 
 export const recordOutcome = (config: RuntimeConfiguration, id: string, outcome: Outcome) =>
   transaction(
     config,
     Effect.gen(function* () {
-      const initial = yield* findAttempt(id);
-      const locked = yield* findOperation(initial.operation_id, true);
-      const operation = yield* expire(locked, yield* databaseTime);
-      const delivery = yield* findAttempt(id);
-      yield* mergeLockedOutcome(config, operation, delivery, outcome);
+      const reference = yield* findAttemptReference(id);
+      yield* lockProject(reference.project_id);
+      yield* mergeOutcome(config, yield* lockOperation(reference.id), id, outcome);
     }),
   );

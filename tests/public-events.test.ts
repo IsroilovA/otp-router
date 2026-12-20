@@ -11,7 +11,7 @@ import { createChallenge } from "../packages/engine/src/challenges/create.js";
 import { deliveryTransaction } from "../packages/engine/src/delivery/transaction.js";
 import { cleanup } from "../packages/engine/src/maintenance.js";
 import { rows, single } from "../packages/engine/src/database/query.js";
-import { dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { recordOutcome } from "../packages/engine/src/delivery/outcomes.js";
 import { ingestEvents, recordAccepted } from "../packages/engine/src/delivery/callbacks.js";
 import {
@@ -111,7 +111,7 @@ const gate = async () => {
   const job = (await harness.queue.fetch<unknown>(deliveryQueue))[0];
   if (job === undefined) throw new Error("Delivery missing");
   const payload = Schema.decodeUnknownSync(DeliveryJob)(job.data);
-  await harness.run(dispatchGate(harness.configuration, payload));
+  await harness.run(reserveDispatch(harness.configuration, payload));
   await harness.queue.complete(deliveryQueue, job);
   return payload;
 };

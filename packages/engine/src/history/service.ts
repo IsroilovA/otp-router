@@ -9,7 +9,6 @@ import { transaction } from "../database/transaction.js";
 import { RouterConfig } from "../config/runtime.js";
 import { DomainError } from "../errors.js";
 import { digest, equalDigest, type CryptoConfig } from "../crypto.js";
-import { findProjectOperation } from "../delivery/store.js";
 import { DeliveryHistory, HistoryEvent, PageInput } from "./contracts.js";
 
 const Cursor = Schema.Struct({
@@ -210,7 +209,18 @@ export const DeliveryHistoryLive = Layer.effect(
           principalId,
           input,
           Effect.gen(function* () {
-            const operation = yield* findProjectOperation(project, operationId);
+            if (!Schema.is(Schema.String.check(Schema.isUUID()))(operationId))
+              return yield* new DomainError({ code: "operation_not_found" });
+            const operation = (yield* rows(
+              Schema.Struct({
+                id: Schema.String,
+                terminal_at: Schema.NullOr(Schema.Date),
+                history_updated_at: Schema.Date,
+              }),
+              sql`SELECT id,terminal_at,history_updated_at FROM otp_router.delivery_operations WHERE id = ${operationId} AND project_id = ${project}`,
+            ))[0];
+            if (operation === undefined)
+              return yield* new DomainError({ code: "operation_not_found" });
             const filter = `attempts:${operationId}`;
             const { after, ceiling } = yield* readWindow(config.settings.crypto, project, {
               input,

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { Effect, Schema } from "effect";
 import { rows, single } from "../packages/engine/src/database/query.js";
 import { ingestEvents, recordAccepted } from "../packages/engine/src/delivery/callbacks.js";
-import { dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { FakeProvider } from "../packages/engine/src/providers/fake.js";
 import {
   ProviderInstanceIdSchema,
@@ -128,7 +128,7 @@ const reserve = async () => {
   const job = (await harness.queue.fetch<unknown>(deliveryQueue))[0];
   if (job === undefined) throw new Error("Expected delivery job");
   const input = Schema.decodeUnknownSync(DeliveryJob)(job.data);
-  expect(await harness.run(dispatchGate(harness.configuration, input))).toBeDefined();
+  expect(await harness.run(reserveDispatch(harness.configuration, input))).toBeDefined();
   await harness.queue.complete(deliveryQueue, job);
   return input.attemptId;
 };

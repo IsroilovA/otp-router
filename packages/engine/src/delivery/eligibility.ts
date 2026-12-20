@@ -1,127 +1,92 @@
-import {
-  activeGrant,
-  instanceAuthority,
-  intentRuntimeAuthority,
-  resource,
-  revisionValid,
-} from "../runtime/store.js";
-import { commonSendLimits, providerSendLimits, quotaBlocks } from "../delivery/quotas.js";
+import type { Settings } from "../config/config.js";
 import { deliveryWindowFits } from "../providers/timing.js";
-import { SqlClient } from "effect/sql";
-import { Effect, Schema } from "effect";
-import { rows } from "../database/query.js";
-import type { RuntimeConfiguration } from "../config/config.js";
+import {
+  authorityCovers,
+  findStep,
+  policyUsable,
+  usableGrant,
+  type RouteFacts,
+} from "../runtime/route.js";
+import { Effect } from "effect";
 import { type Choice } from "./input.js";
 import { DomainError } from "../errors.js";
-import type { Attempt, Operation, SavedProvider } from "./records.js";
+import {
+  admissionLimit,
+  commonSendLimits,
+  loadBlocks,
+  providerSendLimits,
+  quotaRetryAt,
+  restrictedUntil,
+  type Block,
+  type Limit,
+} from "./quotas.js";
+import type { Attempt, Intent, Operation, SavedProvider } from "./records.js";
 
-export const intentEligible = (intentId: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const result = yield* rows(
-      Schema.Struct({ eligible: Schema.Boolean }),
-      sql`SELECT EXISTS (
-        SELECT 1 FROM otp_router.send_intents i
-        JOIN otp_router.delivery_operations o ON o.id = i.operation_id
-        JOIN otp_router.projects p ON p.id = i.project_id
-        JOIN otp_router.project_principal_grants g ON g.id = i.principal_grant_id
-        JOIN otp_router.routing_policies policy ON policy.id = o.policy_id
-        JOIN otp_router.runtime_grants assignment ON assignment.id = i.authority->>'policyGrantId'
-          AND assignment.project_id = i.project_id AND assignment.kind = 'policy' AND assignment.resource_id = policy.id
-        WHERE i.id = ${intentId} AND p.state = 'active' AND p.send_epoch = i.project_send_epoch
-          AND g.revoked_at IS NULL AND assignment.revoked_at IS NULL
-          AND policy.state = 'enabled' AND policy.epoch = (i.authority->>'policyEpoch')::integer
-      ) AS eligible`,
-    );
-    return result[0]?.eligible === true;
-  });
-
-// A disabled, unassigned, or invalidated policy leaves no route for a new code or send.
-export const policyUsable = (operation: Pick<Operation, "snapshot" | "project_id">) =>
-  Effect.gen(function* () {
-    const policy = yield* resource("policy", operation.snapshot.policyId);
-    return (
-      policy.state === "enabled" &&
-      (yield* activeGrant(operation.project_id, "policy", policy.id)) !== undefined &&
-      (yield* revisionValid("policy", policy.id, operation.snapshot.policyRevision))
-    );
-  });
+// A send stays authorized only while the project, backend grant and policy assignment that
+// authorized it are all still the same ones.
+export const intentEligible = ({ project, policy }: RouteFacts, intent: Intent) =>
+  project.state === "active" &&
+  project.sendEpoch === intent.project_send_epoch &&
+  intent.principal_active &&
+  policy.state === "enabled" &&
+  policy.epoch === intent.authority.policyEpoch &&
+  policy.grantId === intent.authority.policyGrantId;
 
 export interface ProviderAvailability {
   readonly provider: SavedProvider;
   readonly position: number;
   readonly retryAt: string | undefined;
 }
-export const availableProviders = (
-  config: RuntimeConfiguration,
-  operation: Pick<Operation, "snapshot" | "expires_at" | "recipient_token" | "project_id">,
-  time: Date,
-  intentId?: string,
+type Subject = Pick<Operation, "expires_at" | "recipient_token"> & {
+  readonly snapshot: Pick<Operation["snapshot"], "providers">;
+};
+/** Everything that decides whether and when each saved provider can send, read at one time. */
+export interface SendFacts {
+  readonly route: RouteFacts;
+  readonly blocks: readonly Block[];
+  readonly common: readonly Limit[];
+  readonly time: Date;
+}
+export const loadSendFacts = (
+  settings: Settings,
+  token: string,
+  options: { readonly route: RouteFacts; readonly time: Date; readonly also?: readonly Limit[] },
 ) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const restrictions = yield* rows(
-      Schema.Struct({ provider_instance_id: Schema.String, retry_at: Schema.Date }),
-      sql`SELECT provider_instance_id,retry_at FROM otp_router.provider_restrictions WHERE retry_at > ${time}`,
+    const { route, time, also = [] } = options;
+    const common = commonSendLimits(settings, token, route.project);
+    const blocks = yield* loadBlocks(
+      [...common, ...route.steps.flatMap(providerSendLimits), admissionLimit(token), ...also],
+      time,
+      route.steps.map((step) => step.instanceId),
     );
-    if (!(yield* policyUsable(operation))) return [];
-    const authority = intentId === undefined ? undefined : yield* intentRuntimeAuthority(intentId);
-    const candidates = [];
-    for (const [position, provider] of operation.snapshot.providers.entries()) {
-      const savedAuthority = authority?.steps.find(
-        (step) => step.instanceId === provider.providerInstanceId,
-      );
-      const current = yield* instanceAuthority(
-        operation.project_id,
-        provider.providerInstanceId,
-        savedAuthority?.grantId,
-      );
-      if (
-        current === undefined ||
-        !(yield* revisionValid(
-          "instance",
-          provider.providerInstanceId,
-          provider.instanceRevision,
-        )) ||
-        !deliveryWindowFits(provider, operation.expires_at.getTime() - time.getTime())
-      )
-        continue;
-      if (
-        intentId !== undefined &&
-        authority?.steps.some(
-          (step) =>
-            step.instanceId === provider.providerInstanceId &&
-            step.instanceEpoch === current.instance.epoch &&
-            step.accountEpoch === current.account.epoch &&
-            step.grantId === current.grantId,
-        ) !== true
-      )
-        continue;
-      const blocks = yield* quotaBlocks(
-        [
-          ...(yield* commonSendLimits(
-            config.settings,
-            operation.recipient_token,
-            operation.project_id,
-          )),
-          ...(yield* providerSendLimits(provider.providerInstanceId)),
-        ],
-        time,
-      );
-      const restriction = restrictions.find(
-        (row) => row.provider_instance_id === provider.providerInstanceId,
-      );
-      const retryAt = [
-        ...blocks.map((block) => block.retry_at.toISOString()),
-        restriction?.retry_at.toISOString(),
-      ]
-        .filter((value) => value !== undefined)
-        .sort()
-        .at(-1);
-      candidates.push({ provider, position, retryAt });
-    }
-    return candidates;
+    return { route, blocks, common, time } satisfies SendFacts;
   });
+export const availableProviders = (
+  { route, blocks, common, time }: SendFacts,
+  subject: Subject,
+  intent?: Intent,
+): readonly ProviderAvailability[] =>
+  !policyUsable(route)
+    ? []
+    : subject.snapshot.providers.flatMap((provider, position) => {
+        const step = findStep(route, provider.providerInstanceId);
+        const usable =
+          step !== undefined &&
+          (intent === undefined
+            ? usableGrant(step) !== undefined
+            : authorityCovers(intent.authority, step)) &&
+          deliveryWindowFits(provider, subject.expires_at.getTime() - time.getTime());
+        if (!usable) return [];
+        const retryAt = [
+          quotaRetryAt(blocks, [...common, ...providerSendLimits(step)]),
+          restrictedUntil(blocks, provider.providerInstanceId),
+        ]
+          .filter((value) => value !== undefined)
+          .sort()
+          .at(-1);
+        return [{ provider, position, retryAt }];
+      });
 
 // Options are ranked for a send no earlier than `earliest` (now or a user cooldown end) that
 // must finish before `expiresAt`.
@@ -165,12 +130,10 @@ export const nextProvider = (
 // provider otherwise; it uses the other target when the preferred one cannot send sooner.
 export const resendTarget = (
   available: readonly ProviderAvailability[],
-  current: Pick<Attempt, "provider_instance_id" | "route_position" | "state">,
+  current: Pick<Attempt, "route_position" | "state">,
   window: SendWindow,
 ) => {
-  const same = available.find(
-    ({ provider }) => provider.providerInstanceId === current.provider_instance_id,
-  );
+  const same = available.find(({ position }) => position === current.route_position);
   const next = nextProvider(available, current.route_position, window);
   const ordered =
     current.state === "failed" || current.state === "uncertain" ? [next, same] : [same, next];
@@ -181,12 +144,12 @@ export const resendTarget = (
 };
 
 export const resolveChoice = (
-  snapshot: Pick<Operation["snapshot"], "manualSelectionEnabled">,
+  policy: Pick<Operation["snapshot"]["policy"], "manualSelectionEnabled">,
   choice: Choice | undefined,
   available: readonly ProviderAvailability[],
   window: SendWindow,
 ) => {
-  if (choice !== undefined && !snapshot.manualSelectionEnabled)
+  if (choice !== undefined && !policy.manualSelectionEnabled)
     return Effect.fail(new DomainError({ code: "delivery_option_not_allowed" }));
   const candidates =
     choice === undefined
@@ -210,10 +173,10 @@ export const resolveChoice = (
 
 export const userSendBlock = (
   operation: Operation,
-  time: Date,
-  retryAt: string | undefined,
+  send: { readonly sends: number; readonly time: Date; readonly retryAt: string | undefined },
 ): { readonly code: "rate_limited" | "cooldown_active"; readonly retryAt?: string } | undefined => {
-  if (operation.send_count >= operation.snapshot.maxSends) return { code: "rate_limited" };
+  const { sends, time, retryAt } = send;
+  if (sends >= operation.snapshot.policy.maxSends) return { code: "rate_limited" };
   const cooldown =
     time < operation.next_user_send_at ? operation.next_user_send_at.toISOString() : undefined;
   if (retryAt !== undefined)

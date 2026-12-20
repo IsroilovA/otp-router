@@ -5,7 +5,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, invalidateRestoredOperations } from "../packages/engine/src/maintenance.js";
 import { createChallenge } from "../packages/engine/src/challenges/create.js";
 import type { KeyRing } from "../packages/engine/src/crypto.js";
-import { quotaRetryAt, sendLimits } from "../packages/engine/src/delivery/quotas.js";
+import {
+  commonSendLimits,
+  loadBlocks,
+  quotaRetryAt,
+} from "../packages/engine/src/delivery/quotas.js";
 import type { RuntimeConfiguration, Settings } from "../packages/engine/src/config/config.js";
 import {
   validateDeploymentIdentity,
@@ -609,12 +613,18 @@ describe("database compatibility and maintenance", () => {
         harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('deployment','','send',${randomUUID()},${occurredAt})`,
       );
     }
-    const limits = await harness.run(
-      sendLimits(harness.configuration.settings, "unused-recipient", "fake", "demo"),
-    );
-    expect(await harness.run(quotaRetryAt(limits, now))).toBe("2030-01-02T13:00:00.000Z");
-    expect(
-      await harness.run(quotaRetryAt(limits, new Date("2030-01-02T13:00:00.000Z"))),
-    ).toBeUndefined();
+    const { settings } = harness.configuration;
+    const limits = commonSendLimits(settings, "unused-recipient", {
+      id: "demo",
+      state: "active",
+      sendEpoch: 1,
+      authorizationRequired: false,
+      sendLimit15m: 100,
+      sendLimit24h: 100,
+    });
+    const retryAt = async (time: Date) =>
+      quotaRetryAt(await harness.run(loadBlocks(limits, time)), limits);
+    expect(await retryAt(now)).toBe("2030-01-02T13:00:00.000Z");
+    expect(await retryAt(new Date("2030-01-02T13:00:00.000Z"))).toBeUndefined();
   });
 });

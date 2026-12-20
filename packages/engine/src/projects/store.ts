@@ -67,20 +67,19 @@ export const projectSnapshot = (id: string) =>
     if (project === undefined) return yield* new DomainError({ code: "project_not_found" });
     return project;
   });
-export const requireActiveProject = (project: typeof ProjectRecord.Type) =>
+export const requireActiveProject = (project: Pick<typeof ProjectRecord.Type, "state">) =>
   project.state === "active"
     ? Effect.void
     : Effect.fail(new DomainError({ code: "project_inactive" }));
-export const requireAccess = (projectId: string, principalId: string, sending = false) =>
+export const requireAccess = (projectId: string, principalId: string) =>
   Effect.gen(function* () {
     yield* lockProject(projectId);
     const sql = yield* SqlClient.SqlClient;
-    const grant = (yield* rows(
-      Schema.Struct({ id: Schema.String }),
-      sql`SELECT id FROM otp_router.project_principal_grants WHERE project_id = ${projectId} AND principal_id = ${principalId} AND revoked_at IS NULL`,
+    const access = (yield* rows(
+      Schema.Struct({ grant_id: Schema.String, state: ProjectRecord.fields.state }),
+      sql`SELECT g.id AS grant_id,p.state FROM otp_router.project_principal_grants g JOIN otp_router.projects p ON p.id = g.project_id
+        WHERE g.project_id = ${projectId} AND g.principal_id = ${principalId} AND g.revoked_at IS NULL`,
     ))[0];
-    if (grant === undefined) return yield* new DomainError({ code: "project_access_denied" });
-    const project = yield* findProject(projectId);
-    if (sending) yield* requireActiveProject(project);
-    return { project, grantId: grant.id };
+    if (access === undefined) return yield* new DomainError({ code: "project_access_denied" });
+    return { project: { state: access.state }, grantId: access.grant_id };
   });

@@ -8,7 +8,6 @@ import {
   expiryQueue,
   notificationQueue,
   QueueOperationError,
-  type DeliveryJob,
   type JobHandler,
   type QueueName,
 } from "./contracts.js";
@@ -44,11 +43,8 @@ const inTransaction = (write: (db: NonNullable<SendOptions["db"]>) => Promise<un
     }).pipe(Effect.uninterruptible);
   });
 
-const enqueue = (boss: PgBoss, name: QueueName, job: object, options: SendOptions = {}) =>
-  inTransaction((db) => boss.send(name, job, { ...jobDefaults, ...options, db }));
-
 // One statement for the whole batch. Singleton conflicts skip only the conflicting jobs.
-const enqueueAll = (boss: PgBoss, name: QueueName, jobs: ReadonlyArray<JobInsert>) =>
+const enqueue = (boss: PgBoss, name: QueueName, jobs: ReadonlyArray<JobInsert>) =>
   inTransaction((db) =>
     boss.insert(
       name,
@@ -148,17 +144,7 @@ const makeQueue = (url: Redacted.Redacted<string>, options: QueueOptions) =>
     }).pipe(Effect.uninterruptible);
     return {
       initialize: initialize(client),
-      enqueueDelivery: (job: DeliveryJob, time?: Date) =>
-        enqueue(client, deliveryQueue, job, time === undefined ? {} : { startAfter: time }),
-      enqueueAll: (name: QueueName, jobs: ReadonlyArray<JobInsert>) =>
-        enqueueAll(client, name, jobs),
-      enqueueExpiry: (operationId: string, time: Date) =>
-        enqueue(
-          client,
-          expiryQueue,
-          { operationId },
-          { startAfter: time, singletonKey: operationId },
-        ),
+      enqueue: (name: QueueName, jobs: ReadonlyArray<JobInsert>) => enqueue(client, name, jobs),
       openConsumers: (shutdownGraceMs: number) =>
         options.background
           ? makeConsumers(client, shutdownGraceMs)

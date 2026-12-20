@@ -13,7 +13,7 @@ import {
   RuntimePageInput,
 } from "./contracts.js";
 import { authorizeRuntime, mutateRuntime } from "./mutate.js";
-import { publicResource, ResourceRecord, resource } from "./store.js";
+import { publicResource, readResources, resource } from "./store.js";
 
 export const RuntimeAdministrationLive = Layer.effect(
   RuntimeAdministration,
@@ -46,9 +46,9 @@ export const RuntimeAdministrationLive = Layer.effect(
             const permissions = yield* authorizeRuntime(config, actorId, "read");
             const page = yield* Schema.decodeEffect(RuntimePageInput)(input);
             const limit = page.limit ?? 100;
-            const found = yield* rows(
-              ResourceRecord,
-              sql`SELECT * FROM otp_router.runtime_resources WHERE kind = ${kind} AND id > ${page.after ?? ""} AND (id IN (SELECT jsonb_array_elements_text(${JSON.stringify(permissions.resourceIds)}::jsonb)) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${JSON.stringify(permissions.resourcePrefixes)}::jsonb) p(prefix) WHERE starts_with(id,p.prefix))) ORDER BY id LIMIT ${limit + 1}`,
+            const found = yield* readResources(
+              kind,
+              sql`WHERE r.id > ${page.after ?? ""} AND (r.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(permissions.resourceIds)}::jsonb)) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${JSON.stringify(permissions.resourcePrefixes)}::jsonb) p(prefix) WHERE starts_with(r.id,p.prefix))) ORDER BY r.id LIMIT ${limit + 1}`,
             );
             const visible = found.slice(0, limit);
             return {

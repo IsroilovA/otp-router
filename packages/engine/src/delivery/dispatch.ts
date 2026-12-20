@@ -1,15 +1,15 @@
-import { constructProvider, providerConfiguration } from "../runtime/providers.js";
-import { resource } from "../runtime/store.js";
+import {
+  constructProvider,
+  loadSendAccounts,
+  providerConfiguration,
+} from "../runtime/providers.js";
+import { findStep, savedRoute } from "../runtime/route.js";
 import { lockProject } from "../projects/store.js";
-import { transitionAttempts } from "./attempts.js";
-import { authorizeAttempt, projectBlock } from "./authorization.js";
-import { changed } from "./changes.js";
-import { deliveryTransaction as transaction } from "./transaction.js";
-import { SqlClient } from "effect/sql";
+import { authorizeAttempt, claimAuthorization, projectBlock } from "./authorization.js";
+import { deliveryTransaction } from "./transaction.js";
 import { Cause, Effect, Exit, Schema } from "effect";
 import { providerDiagnostic } from "../providers/diagnostics.js";
 import type { RuntimeConfiguration } from "../config/config.js";
-import { databaseTime } from "../database/transaction.js";
 import {
   OperationIdSchema,
   AttemptIdSchema,
@@ -22,182 +22,263 @@ import {
 } from "../providers/contract.js";
 import { logEvent } from "../diagnostics/log.js";
 import { count, duration } from "../diagnostics/metrics.js";
-import { decrypt, type Ciphertext } from "../crypto.js";
+import { decrypt } from "../crypto.js";
+import { cooldownEnd } from "./actions.js";
 import {
   admissionLimit,
-  checkQuotas,
   commonSendLimits,
   countQuotas,
   lockQuotas,
-  sendLimits,
-} from "../delivery/quotas.js";
-import { expire, findOperation, findAttempt, findSecrets } from "./store.js";
-import type { Operation, Attempt } from "./records.js";
+  providerSendLimits,
+  quotaRetryAt,
+  type Limit,
+} from "./quotas.js";
+import { findSecrets, lockOperation } from "./store.js";
+import { findAttemptReference, findIntent } from "./read.js";
+import type { Operation, Attempt, Intent } from "./records.js";
 import type { DeliveryJob } from "../queue/contracts.js";
-import { availableProviders, intentEligible } from "./eligibility.js";
+import { enqueueDelivery } from "../queue/jobs.js";
+import { availableProviders, intentEligible, loadSendFacts } from "./eligibility.js";
 import { recordAccepted } from "./callbacks.js";
-import { mergeLockedOutcome, recordOutcome, type Outcome } from "./outcomes.js";
+import { mergeOutcome, recordOutcome, type Outcome } from "./outcomes.js";
+import { recoverDispatch } from "./recovery.js";
+import {
+  dispatchDeadline,
+  requireAttempt,
+  routeStep,
+  sendCount,
+  transitionAttempt,
+  updateOperation,
+  type LockedOperation,
+} from "./work.js";
 
-const stale = (operation: Operation, delivery: Attempt, job: DeliveryJob) =>
+const stale = (operation: Operation, attempt: Attempt, job: DeliveryJob) =>
   operation.state !== "active" ||
-  operation.routing_revision !== delivery.routing_revision ||
-  job.routingRevision !== delivery.routing_revision ||
-  (delivery.reason === "fallback" && operation.automatic_stopped);
-const authorizationPermitsDispatch = (operation: Operation, delivery: Attempt, time: Date) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const block = yield* projectBlock(operation.project_id);
-    if (block !== undefined && block.blocked_until > time) return false;
-    if (operation.snapshot.authorizationRequired) {
-      if (delivery.authorization_state === "pending") return false;
-      if (
-        delivery.authorization_state !== "approved" ||
-        delivery.approval_expires_at === null ||
-        delivery.approval_expires_at <= time ||
-        delivery.project_generation !== (block?.generation ?? 0)
-      ) {
-        yield* transitionAttempts(
-          sql`UPDATE otp_router.delivery_attempts SET invocation = 'not_invoked', state = 'suppressed', diagnostic_code = 'approval_unused' WHERE id = ${delivery.id} RETURNING *`,
-        );
-        yield* changed(operation.id);
-        return false;
-      }
-    }
-    return true;
+  operation.routing_revision !== attempt.routing_revision ||
+  job.routingRevision !== attempt.routing_revision ||
+  (attempt.reason === "fallback" && operation.automatic_stopped);
+const suppress = (
+  locked: LockedOperation,
+  attempt: Attempt,
+  diagnosticCode: string | null,
+  authorization: { readonly authorization_state?: "expired" } = {},
+) => {
+  transitionAttempt(locked, attempt, {
+    ...authorization,
+    authorization_lease_until: null,
+    invocation: "not_invoked",
+    state: "suppressed",
+    diagnostic_code: diagnosticCode,
   });
+  locked.stale = true;
+};
+const sendInput = (
+  config: RuntimeConfiguration,
+  locked: LockedOperation,
+  attempt: Attempt,
+  idempotent: boolean,
+) =>
+  Effect.gen(function* () {
+    const { operation, time } = locked;
+    const step = routeStep(locked, attempt);
+    const secrets = yield* findSecrets(operation.id);
+    if (secrets.code === null) return yield* Effect.die(new Error("Active operation has no code"));
+    const subject = { projectId: operation.project_id, operationId: operation.id };
+    const { crypto } = config.settings;
+    return {
+      operationId: yield* Schema.decodeUnknownEffect(OperationIdSchema)(operation.id),
+      attemptId: yield* Schema.decodeUnknownEffect(AttemptIdSchema)(attempt.id),
+      recipient: yield* Schema.decodeUnknownEffect(NormalizedPhoneSchema)(
+        yield* decrypt(crypto, subject, "phone", secrets.phone),
+      ),
+      code: yield* Schema.decodeUnknownEffect(OtpCodeSchema)(
+        yield* decrypt(crypto, subject, "code", secrets.code),
+      ),
+      expiresAt: yield* Schema.decodeEffect(IsoDateTimeSchema)(operation.expires_at.toISOString()),
+      locale: yield* Schema.decodeUnknownEffect(LocaleSchema)(step.resolvedLocale),
+      template: step.template,
+      remainingDeliveryMs: Math.max(
+        0,
+        operation.expires_at.getTime() - time.getTime() - step.sendTimeoutMs,
+      ),
+      ...(idempotent ? { providerIdempotencyKey: attempt.id } : {}),
+    };
+  });
+/** Commit the only invocation of this attempt. The provider is called after this is durable. */
+const reserve = (
+  config: RuntimeConfiguration,
+  locked: LockedOperation,
+  attempt: Attempt,
+  limits: readonly Limit[],
+) =>
+  Effect.gen(function* () {
+    const { operation, time } = locked;
+    const step = routeStep(locked, attempt);
+    const account = (yield* loadSendAccounts([step.accountId])).get(step.accountId);
+    const prepared = yield* providerConfiguration(config, account, {
+      instanceId: step.providerInstanceId,
+      revision: step.instanceRevision,
+      settings: step.executionSettings,
+    });
+    const input = yield* sendInput(
+      config,
+      locked,
+      attempt,
+      prepared.definition.idempotency.supported === true,
+    );
+    yield* countQuotas([...limits, admissionLimit(operation.recipient_token)], attempt.id, time);
+    transitionAttempt(locked, attempt, {
+      credential_version_id: account?.send_version ?? null,
+      invocation: "committed",
+      committed_at: time,
+      // Allow outcome persistence time beyond the provider timeout before independent recovery.
+      recovery_at: new Date(time.getTime() + step.sendTimeoutMs + 30000),
+      state: "dispatching",
+      acceptance: "unknown",
+    });
+    const cooldown = cooldownEnd(operation, time);
+    if (cooldown > operation.next_user_send_at)
+      updateOperation(locked, { next_user_send_at: cooldown });
+    return {
+      _tag: "Send",
+      input,
+      providerId: step.providerInstanceId,
+      prepared,
+      gateMonotonicTime: locked.readAt,
+      approvalRemainingMs:
+        attempt.approval_expires_at === null
+          ? Infinity
+          : attempt.approval_expires_at.getTime() - time.getTime(),
+      minDeliveryWindowMs: step.minDeliveryWindowMs,
+      timeoutMs: Math.min(step.sendTimeoutMs, operation.expires_at.getTime() - time.getTime()),
+    } as const;
+  });
+
+const stop = { _tag: "Stop" } as const;
+const lockDispatch = (config: RuntimeConfiguration, attemptId: string) =>
+  Effect.gen(function* () {
+    const reference = yield* findAttemptReference(attemptId);
+    yield* lockProject(reference.project_id);
+    // Administration cannot change route facts while the runtime and project locks are held.
+    const route = yield* savedRoute(reference.id);
+    const target = findStep(route, reference.provider_instance_id);
+    const limits = [
+      ...commonSendLimits(config.settings, reference.recipient_token, route.project),
+      ...(target === undefined ? [] : providerSendLimits(target)),
+    ];
+    yield* lockQuotas(limits);
+    const locked = yield* lockOperation(reference.id);
+    locked.route = route;
+    return {
+      locked,
+      attempt: yield* requireAttempt(locked, attemptId),
+      // Only the target can be sent now. Alternatives matter after it fails.
+      route: { ...route, steps: target === undefined ? [] : [target] },
+      limits,
+    };
+  });
+type Dispatch = Effect.Success<ReturnType<typeof lockDispatch>>;
+
+/** Decide whether a pending attempt may send now, whatever its provider can currently accept. */
+const permit = (config: RuntimeConfiguration, dispatch: Dispatch, job: DeliveryJob) =>
+  Effect.gen(function* () {
+    const { locked, attempt, route } = dispatch;
+    const { operation, time } = locked;
+    const awaiting = attempt.authorization_state === "pending";
+    const deadline = dispatchDeadline(locked, attempt);
+    const intent = yield* findIntent(attempt.intent_id);
+    if (
+      stale(operation, attempt, job) ||
+      !intentEligible(route, intent) ||
+      (awaiting && time >= deadline)
+    ) {
+      yield* count("suppressed", "ineligible");
+      if (awaiting)
+        suppress(locked, attempt, "authorization_expired", { authorization_state: "expired" });
+      else suppress(locked, attempt, attempt.diagnostic_code);
+      return stop;
+    }
+    const block = yield* projectBlock(operation.project_id);
+    const projectGeneration = block?.generation ?? 0;
+    if (block !== undefined && block.blocked_until > time) {
+      yield* enqueueDelivery(job, block.blocked_until < deadline ? block.blocked_until : deadline);
+      return stop;
+    }
+    if (awaiting) {
+      const claim = yield* claimAuthorization(config, locked, attempt, { job, projectGeneration });
+      return claim === undefined ? stop : ({ _tag: "Authorize", claim } as const);
+    }
+    if (!approvalHolds(attempt, time, projectGeneration)) {
+      suppress(locked, attempt, "approval_unused");
+      return stop;
+    }
+    return { _tag: "Permitted", intent } as const;
+  });
+const approvalHolds = (attempt: Attempt, time: Date, projectGeneration: number) =>
+  attempt.authorization_state === "not_required" ||
+  (attempt.approval_expires_at !== null &&
+    attempt.approval_expires_at > time &&
+    attempt.project_generation === projectGeneration);
+
+/** Apply quotas and provider restrictions to a permitted attempt, then reserve it. */
+const admitSend = (config: RuntimeConfiguration, dispatch: Dispatch, intent: Intent) =>
+  Effect.gen(function* () {
+    const { locked, attempt, route, limits } = dispatch;
+    const { operation, time } = locked;
+    yield* duration("queue", Math.max(0, time.getTime() - attempt.created_at.getTime()));
+    updateOperation(locked, { processing_started: true });
+    locked.stale = true;
+    const facts = yield* loadSendFacts(config.settings, operation.recipient_token, { route, time });
+    if (
+      quotaRetryAt(facts.blocks, facts.common) !== undefined ||
+      sendCount(locked) >= operation.snapshot.policy.maxSends
+    ) {
+      yield* count("suppressed", "rate_limited");
+      suppress(locked, attempt, "rate_limited");
+      return stop;
+    }
+    const available = availableProviders(facts, operation, intent)[0];
+    if (available === undefined || available.retryAt !== undefined) {
+      // No provider call occurred. Only this instance is blocked, so the route can advance.
+      yield* mergeOutcome(config, locked, attempt.id, {
+        state: "failed",
+        acceptance: "not_accepted",
+        diagnosticCode: available === undefined ? "provider_unavailable" : "rate_limited",
+        notInvoked: true,
+      });
+      return stop;
+    }
+    return yield* reserve(config, locked, attempt, limits);
+  });
+
+/**
+ * The single decision point for one delivery job: request a decision from the authority, send, or
+ * stop. Send means the reservation commits with this transaction; nothing may repeat it.
+ */
 export const dispatchGate = (config: RuntimeConfiguration, job: DeliveryJob) =>
-  transaction(
+  deliveryTransaction(
     config,
     Effect.gen(function* () {
-      const initial = yield* findAttempt(job.attemptId);
-      const original = yield* findOperation(initial.operation_id);
-      yield* lockProject(original.project_id);
-      const limits = yield* sendLimits(
-        config.settings,
-        original.recipient_token,
-        initial.provider_instance_id,
-        original.project_id,
-      );
-      yield* lockQuotas(limits);
-      const locked = yield* findOperation(original.id, true);
-      const gateMonotonicTime = performance.now();
-      const time = yield* databaseTime;
-      const operation = yield* expire(locked, time);
-      const delivery = yield* findAttempt(initial.id);
-      yield* duration("queue", Math.max(0, time.getTime() - delivery.created_at.getTime()));
-      const sql = yield* SqlClient.SqlClient;
-      if (delivery.state === "dispatching") {
-        // Authorization wakeups and duplicate jobs can arrive during a live invocation.
-        if (delivery.recovery_at === null || delivery.recovery_at > time) return undefined;
-        if (operation.state === "active") yield* changed(operation.id);
-        yield* count("recovery", "uncertain");
-        yield* transitionAttempts(
-          sql`UPDATE otp_router.delivery_attempts SET state = 'uncertain', acceptance = 'unknown', diagnostic_code = 'worker_recovery' WHERE id = ${delivery.id} AND state = 'dispatching' RETURNING *`,
-        );
-        return undefined;
-      }
-      if (delivery.state !== "pending") return undefined;
-      if (stale(operation, delivery, job) || !(yield* intentEligible(delivery.intent_id))) {
-        yield* count("suppressed", "ineligible");
-        yield* transitionAttempts(
-          sql`UPDATE otp_router.delivery_attempts SET invocation = 'not_invoked', state = 'suppressed' WHERE id = ${delivery.id} AND state = 'pending' RETURNING *`,
-        );
-        yield* changed(operation.id);
-        return undefined;
-      }
-      if (!(yield* authorizationPermitsDispatch(operation, delivery, time))) return undefined;
-      yield* sql`UPDATE otp_router.delivery_operations SET processing_started = true WHERE id = ${operation.id}`;
-      yield* changed(operation.id);
-      const sharedBudget = yield* checkQuotas(
-        yield* commonSendLimits(config.settings, operation.recipient_token, operation.project_id),
-        time,
-      ).pipe(
-        Effect.as(true),
-        Effect.catchTag("DomainError", () => Effect.succeed(false)),
-      );
-      if (!sharedBudget || operation.send_count >= operation.snapshot.maxSends) {
-        yield* count("suppressed", "rate_limited");
-        yield* transitionAttempts(
-          sql`UPDATE otp_router.delivery_attempts SET invocation = 'not_invoked', state = 'suppressed', diagnostic_code = 'rate_limited' WHERE id = ${delivery.id} RETURNING *`,
-        );
-        return undefined;
-      }
-      const target = (yield* availableProviders(config, operation, time, delivery.intent_id)).find(
-        ({ provider }) => provider.providerInstanceId === delivery.provider_instance_id,
-      );
-      if (target === undefined || target.retryAt !== undefined) {
-        // No provider call occurred. Only this instance is blocked, so the route can advance.
-        yield* mergeLockedOutcome(config, operation, delivery, {
-          state: "failed",
-          acceptance: "not_accepted",
-          diagnosticCode: target === undefined ? "provider_unavailable" : "rate_limited",
-          notInvoked: true,
-        });
-        return undefined;
-      }
-      const saved = target.provider;
-      const account = yield* resource("account", saved.accountId);
-      const prepared = yield* providerConfiguration(config, account, {
-        instanceId: saved.providerInstanceId,
-        revision: saved.instanceRevision,
-        settings: saved.executionSettings,
-      });
-      const secrets = yield* findSecrets(operation.id);
-      const attached = yield* attachedCiphertext(secrets.code);
-      const recipient = yield* Schema.decodeUnknownEffect(NormalizedPhoneSchema)(
-        yield* decrypt(
-          config.settings.crypto,
-          { projectId: operation.project_id, operationId: operation.id },
-          "phone",
-          secrets.phone,
-        ),
-      );
-      const code = yield* Schema.decodeUnknownEffect(OtpCodeSchema)(
-        yield* decrypt(
-          config.settings.crypto,
-          { projectId: operation.project_id, operationId: operation.id },
-          "code",
-          attached,
-        ),
-      );
-      const input = {
-        operationId: yield* Schema.decodeUnknownEffect(OperationIdSchema)(operation.id),
-        attemptId: yield* Schema.decodeUnknownEffect(AttemptIdSchema)(delivery.id),
-        recipient,
-        code,
-        expiresAt: yield* Schema.decodeEffect(IsoDateTimeSchema)(
-          operation.expires_at.toISOString(),
-        ),
-        locale: yield* Schema.decodeUnknownEffect(LocaleSchema)(saved.resolvedLocale),
-        template: saved.template,
-        remainingDeliveryMs: Math.max(
-          0,
-          operation.expires_at.getTime() - time.getTime() - saved.sendTimeoutMs,
-        ),
-        ...(prepared.definition.idempotency.supported === true
-          ? { providerIdempotencyKey: delivery.id }
-          : {}),
-      };
-      yield* countQuotas([...limits, admissionLimit(operation.recipient_token)], delivery.id, time);
-      // Allow outcome persistence time beyond the provider timeout before independent recovery.
-      yield* transitionAttempts(
-        sql`UPDATE otp_router.delivery_attempts SET credential_version_id = ${account.send_version}, invocation = 'committed', committed_at = ${time}, recovery_at = ${new Date(time.getTime() + saved.sendTimeoutMs + 30000)}, state = 'dispatching', acceptance = 'unknown' WHERE id = ${delivery.id} AND state = 'pending' RETURNING *`,
-      );
-      yield* sql`UPDATE otp_router.delivery_operations SET next_user_send_at = GREATEST(next_user_send_at,${new Date(time.getTime() + operation.snapshot.resendCooldownSeconds * 1000)}) WHERE id = ${operation.id}`;
-      return {
-        input,
-        providerId: saved.providerInstanceId,
-        prepared,
-        gateMonotonicTime,
-        approvalRemainingMs:
-          delivery.approval_expires_at === null
-            ? Infinity
-            : delivery.approval_expires_at.getTime() - time.getTime(),
-        minDeliveryWindowMs: saved.minDeliveryWindowMs,
-        timeoutMs: Math.min(saved.sendTimeoutMs, operation.expires_at.getTime() - time.getTime()),
-      };
+      const dispatch = yield* lockDispatch(config, job.attemptId);
+      // Authorization wakeups and duplicate jobs can arrive during a live invocation.
+      yield* recoverDispatch(dispatch.locked, dispatch.attempt);
+      if (dispatch.attempt.state !== "pending") return stop;
+      const decision = yield* permit(config, dispatch, job);
+      return decision._tag === "Permitted"
+        ? yield* admitSend(config, dispatch, decision.intent)
+        : decision;
     }),
   );
+/** Take the attempt through any required authorization to its reservation, or undefined to stop. */
+export const reserveDispatch = (config: RuntimeConfiguration, job: DeliveryJob) =>
+  Effect.gen(function* () {
+    let gate = yield* dispatchGate(config, job);
+    if (gate._tag === "Authorize") {
+      if (!(yield* authorizeAttempt(config, gate.claim))) return undefined;
+      gate = yield* dispatchGate(config, job);
+    }
+    return gate._tag === "Send" ? gate : undefined;
+  });
 const failureOutcome = (
   cause: Cause.Cause<ProviderSendError | Cause.TimeoutError>,
   provider: ReadyProvider,
@@ -228,8 +309,7 @@ const failureOutcome = (
 };
 export const dispatch = (config: RuntimeConfiguration, job: DeliveryJob) =>
   Effect.gen(function* () {
-    yield* authorizeAttempt(config, job);
-    const reserved = yield* dispatchGate(config, job);
+    const reserved = yield* reserveDispatch(config, job);
     if (reserved === undefined) return;
     yield* count("send", "reserved");
     const provider = yield* constructProvider(reserved.prepared).pipe(
@@ -292,6 +372,3 @@ export const dispatch = (config: RuntimeConfiguration, job: DeliveryJob) =>
     if (Cause.hasDies(exit.cause) || Cause.hasInterrupts(exit.cause))
       return yield* Effect.failCause(exit.cause);
   }).pipe(Effect.scoped);
-
-const attachedCiphertext = (code: Ciphertext | null) =>
-  code === null ? Effect.die(new Error("Active operation has no code")) : Effect.succeed(code);

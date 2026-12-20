@@ -1,80 +1,72 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import type { AttemptEvent } from "../delivery/history-contracts.js";
+import type { AttemptEvent, EvidenceEvent } from "../delivery/history-contracts.js";
 import type { ChallengeEvent } from "../challenges/contracts.js";
 import type { DeliveryEvent } from "../delivery/contracts.js";
 import { rows } from "../database/query.js";
-import { scheduleNotification } from "../notifications/schedule.js";
+import { scheduleNotifications } from "../notifications/schedule.js";
 
-export const persistEvent = (
-  event:
-    | Omit<ChallengeEvent, "sequence">
-    | Omit<DeliveryEvent, "sequence">
-    | Omit<typeof AttemptEvent.Type, "sequence">,
-) =>
+type Unsequenced =
+  | Omit<ChallengeEvent, "sequence">
+  | Omit<DeliveryEvent, "sequence">
+  | Omit<typeof AttemptEvent.Type, "sequence">
+  | Omit<typeof EvidenceEvent.Type, "sequence">;
+export interface PendingEvent {
+  readonly id: string;
+  readonly projectId: string;
+  readonly operationId: string;
+  readonly subjectId: string;
+  readonly kind: Unsequenced["type"];
+  readonly revision: number;
+  readonly occurredAt: Date;
+  readonly body: Unsequenced;
+}
+export type SequencedEvent = PendingEvent & { readonly sequence: string };
+
+// Reserve one contiguous range per project, in project order. This is the last lock a domain
+// transaction takes: no operation lock may follow it. Counters roll back with their events, so
+// commit order cannot leave gaps.
+export const sequenceEvents = (events: readonly PendingEvent[]) =>
   Effect.gen(function* () {
+    if (events.length === 0) return [];
+    const counts = new Map<string, number>();
+    for (const { projectId } of events) counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
     const sql = yield* SqlClient.SqlClient;
-    const subject = eventSubject(event);
-    yield* sql`INSERT INTO otp_router.events(id,project_id,operation_id,subject_id,kind,revision,occurred_at,body) VALUES (${event.eventId},${event.projectId},${subject.operationId},${subject.id},${event.type},${subject.revision},${new Date(event.occurredAt)},${JSON.stringify(event)})`;
-  });
-
-const eventSubject = (event: Parameters<typeof persistEvent>[0]) => {
-  switch (event.type) {
-    case "challenge.updated":
-      return {
-        id: event.challenge.challengeId,
-        operationId: event.challenge.operationId,
-        revision: event.challenge.revision,
-      };
-    case "delivery.updated":
-      return {
-        id: event.delivery.operationId,
-        operationId: event.delivery.operationId,
-        revision: event.delivery.revision,
-      };
-    case "attempt.updated":
-      return {
-        id: event.attempt.attemptId,
-        operationId: event.attempt.operationId,
-        revision: event.attempt.revision,
-      };
-  }
-};
-const PendingEvent = Schema.Struct({
-  id: Schema.String,
-  project_id: Schema.String,
-  subject_id: Schema.String,
-  kind: Schema.Literals([
-    "challenge.updated",
-    "delivery.updated",
-    "attempt.updated",
-    "attempt.evidence",
-  ]),
-  revision: Schema.Int,
-  occurred_at: Schema.Date,
-});
-
-// Last domain transaction step: after all subject locks/writes, acquire stream
-// heads in project order. No operation lock may be acquired after this point.
-// Counter updates roll back with the events, preventing out-of-order commit gaps.
-export const finalizeEvents = (notify: boolean) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const pending = yield* rows(
-      PendingEvent,
-      sql`SELECT id,project_id,subject_id,kind,revision,occurred_at FROM otp_router.events WHERE transaction_id = pg_current_xact_id() AND stream_sequence IS NULL ORDER BY project_id,ordinal`,
+    const heads = yield* rows(
+      Schema.Struct({ project_id: Schema.String, head: Schema.String }),
+      sql`INSERT INTO otp_router.project_streams(project_id,head)
+        SELECT key,value::bigint FROM jsonb_each_text(${JSON.stringify(Object.fromEntries(counts))}::jsonb) ORDER BY key
+        ON CONFLICT (project_id) DO UPDATE SET head = project_streams.head + EXCLUDED.head RETURNING project_id,head::text`,
     );
-    const finalized: Array<typeof PendingEvent.Type & { readonly sequence: string }> = [];
-    for (const event of pending) {
-      const counters = yield* rows(
-        Schema.Struct({ head: Schema.String }),
-        sql`INSERT INTO otp_router.project_streams(project_id,head) VALUES (${event.project_id},1) ON CONFLICT (project_id) DO UPDATE SET head = project_streams.head + 1 RETURNING head::text`,
-      );
-      const sequence = counters[0]?.head;
-      if (sequence === undefined) return yield* Effect.die(new Error("Missing project stream"));
-      yield* sql`UPDATE otp_router.events SET stream_sequence = ${sequence}::bigint, body = (body::jsonb || jsonb_build_object('sequence',${sequence}::text))::text WHERE id = ${event.id}`;
-      if (notify) yield* scheduleNotification(event.id, event.occurred_at);
-      finalized.push({ ...event, sequence });
-    }
-    return finalized;
+    const next = new Map(
+      heads.map(({ project_id, head }) => [
+        project_id,
+        BigInt(head) - BigInt(counts.get(project_id) ?? 0),
+      ]),
+    );
+    return events.map((event): SequencedEvent => {
+      const sequence = (next.get(event.projectId) ?? 0n) + 1n;
+      next.set(event.projectId, sequence);
+      return { ...event, sequence: sequence.toString() };
+    });
+  });
+export const insertEvents = (events: readonly SequencedEvent[], notify: boolean) =>
+  Effect.gen(function* () {
+    if (events.length === 0) return;
+    const sql = yield* SqlClient.SqlClient;
+    const records = events.map((event) => ({
+      id: event.id,
+      project_id: event.projectId,
+      operation_id: event.operationId,
+      subject_id: event.subjectId,
+      kind: event.kind,
+      revision: event.revision,
+      stream_sequence: event.sequence,
+      occurred_at: event.occurredAt.toISOString(),
+      body: JSON.stringify({ ...event.body, sequence: event.sequence }),
+    }));
+    yield* sql`INSERT INTO otp_router.events(id,project_id,operation_id,subject_id,kind,revision,stream_sequence,occurred_at,body)
+      SELECT * FROM jsonb_to_recordset(${JSON.stringify(records)}::jsonb)
+        AS e(id uuid,project_id text,operation_id uuid,subject_id uuid,kind text,revision integer,stream_sequence bigint,occurred_at timestamptz,body text)`;
+    if (notify) yield* scheduleNotifications(events);
   });

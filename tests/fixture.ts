@@ -34,7 +34,6 @@ import { type RuntimeConfiguration } from "../packages/engine/src/config/config.
 import { makeDatabaseLayer } from "../packages/engine/src/database/client.js";
 import { DatabaseBaselineLive } from "../packages/engine/src/database/baseline.js";
 import { Queue, makeQueueLayer } from "../packages/engine/src/queue/client.js";
-import { initializeQueues } from "../packages/engine/src/queue/jobs.js";
 
 interface CommandResult {
   readonly stdout: string;
@@ -209,7 +208,7 @@ export const startRuntime = async (
       ).pipe(Effect.provideService(Scope.Scope, scope)),
     );
     await Effect.runPromise(Effect.promise(() => queue.start()).pipe(Effect.uninterruptible));
-    await Effect.runPromise(initializeQueues.pipe(Effect.provideService(Queue, queueService)));
+    await Effect.runPromise(queueService.initialize);
     const runtimeConfiguration = await Effect.runPromise(
       loadFixtureConfiguration(configuration).pipe(Effect.provideService(Scope.Scope, scope)),
     );

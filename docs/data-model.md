@@ -14,7 +14,7 @@ Operations preserve their original binding, deadline, route, templates, and poli
 
 Administrative mutations atomically commit project or runtime resources and grants, their original replay response, and one allowlisted audit event per actual change. Projects and grant lifetimes are authoritative database relationships; provider attempts reference immutable send intents and saved route steps. An intent and its backend grant must belong to the same project.
 
-Account ownership, allowance memberships, policy steps, and credential account/purpose bindings are enforced by database relationships. Saved routes reference immutable policy and instance revisions. Administrative views and operation snapshots are derived from those records, rather than independently mutable copies.
+Account ownership, allowance memberships, policy steps, and credential account/purpose bindings are enforced by database relationships. Saved routes reference immutable policy and instance revisions. Administrative responses and operation snapshots are derived from those records, rather than independently mutable copies.
 
 ## Time and concurrency
 

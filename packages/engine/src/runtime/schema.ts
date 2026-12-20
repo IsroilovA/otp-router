@@ -84,35 +84,6 @@ export const runtimeSchema = Effect.gen(function* () {
       'providerInstanceIds',COALESCE((SELECT jsonb_agg(s.instance_id ORDER BY s.position) FROM otp_router.policy_steps s WHERE (s.policy_id,s.revision) = (p.policy_id,p.revision)),'[]'::jsonb),
       'manualProviderIds',COALESCE((SELECT jsonb_agg(s.instance_id ORDER BY s.position) FROM otp_router.policy_steps s WHERE (s.policy_id,s.revision) = (p.policy_id,p.revision) AND s.manual_selection_allowed),'[]'::jsonb)
     ) AS settings FROM otp_router.policy_revisions p`;
-  yield* sql`CREATE VIEW otp_router.runtime_resources AS
-    SELECT a.id,'account'::text AS kind,a.revision,1 AS configuration_revision,a.epoch,a.state,
-      jsonb_build_object('kind','account','adapterId',a.adapter_id,'schemaVersion',a.schema_version,'identity',a.identity,
-        'scopeIds',COALESCE((SELECT jsonb_agg(m.scope_id ORDER BY m.scope_id) FROM otp_router.account_allowances m WHERE m.account_id = a.id),'[]'::jsonb)) AS data,
-      (SELECT version_id FROM otp_router.account_current_secrets c WHERE c.account_id = a.id AND c.purpose = 'send') AS send_version,
-      (SELECT version_id FROM otp_router.account_current_secrets c WHERE c.account_id = a.id AND c.purpose = 'callback') AS callback_version
-    FROM otp_router.provider_accounts a
-    UNION ALL
-    SELECT i.id,'instance',i.revision,i.configuration_revision,i.epoch,i.state,
-      jsonb_build_object('kind','instance','accountId',i.account_id,'settings',v.settings,
-        'scopeIds',COALESCE((SELECT jsonb_agg(m.scope_id ORDER BY m.scope_id) FROM otp_router.instance_allowances m WHERE m.instance_id = i.id),'[]'::jsonb)),NULL,NULL
-    FROM otp_router.provider_instances i JOIN otp_router.instance_revisions v ON (v.instance_id,v.revision) = (i.id,i.configuration_revision)
-    UNION ALL
-    SELECT p.id,'policy',p.revision,p.configuration_revision,p.epoch,p.state,
-      jsonb_build_object('kind','policy','settings',v.settings),NULL,NULL
-    FROM otp_router.routing_policies p JOIN otp_router.policy_configurations v ON (v.policy_id,v.revision) = (p.id,p.configuration_revision)
-    UNION ALL
-    SELECT s.id,'scope',s.revision,0,0,NULL,
-      jsonb_build_object('kind','scope','limits',jsonb_build_object('sendLimit15m',s.send_limit_15m,'sendLimit24h',s.send_limit_24h)),NULL,NULL
-    FROM otp_router.allowance_scopes s`;
-  yield* sql`CREATE VIEW otp_router.runtime_revisions AS
-    SELECT 'instance'::text AS kind,i.id AS resource_id,v.revision,v.invalidated,
-      jsonb_build_object('kind','instance','accountId',i.account_id,'settings',v.settings,
-        'scopeIds',COALESCE((SELECT jsonb_agg(m.scope_id ORDER BY m.scope_id) FROM otp_router.instance_allowances m WHERE m.instance_id = i.id),'[]'::jsonb)) AS data
-    FROM otp_router.instance_revisions v JOIN otp_router.provider_instances i ON i.id = v.instance_id
-    UNION ALL
-    SELECT 'policy',policy_id,revision,invalidated,jsonb_build_object('kind','policy','settings',settings) FROM otp_router.policy_configurations
-    UNION ALL SELECT 'account',id,1,false,data FROM otp_router.runtime_resources WHERE kind = 'account'`;
-
   for (const table of [
     "provider_accounts",
     "provider_instances",

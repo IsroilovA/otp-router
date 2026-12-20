@@ -1,22 +1,19 @@
+import { policyUsable } from "../runtime/route.js";
 import { admissionLimit, quotaRetryAt } from "./quotas.js";
-import { SqlClient } from "effect/sql";
-import { rows } from "../database/query.js";
-import { Effect, Schema } from "effect";
-import type { RuntimeConfiguration } from "../config/config.js";
 import {
   availableProviders,
   chooseAvailable,
-  policyUsable,
   resendTarget,
   userSendBlock,
   userSendWindow,
   withAdmissionCooldown,
   type ProviderAvailability,
+  type SendFacts,
 } from "./eligibility.js";
 import type { Snapshot } from "./contracts.js";
 import type { DeliveryInput } from "./input.js";
 import type { Attempt, Operation } from "./records.js";
-import { findAttempt } from "./store.js";
+import { sendCount, type LockedOperation } from "./work.js";
 import { deliveryWindowFits, type DeliveryTiming } from "../providers/timing.js";
 
 type Action = Snapshot["actions"]["submitCode"];
@@ -97,10 +94,18 @@ const sendForecast = (operation: Operation, provider: DeliveryTiming, at: string
   at !== undefined && deliveryWindowFits(provider, operation.expires_at.getTime() - Date.parse(at))
     ? forecast(operation.expires_at, at)
     : null;
-const sendAction = (operation: Operation, time: Date, option: ProviderAvailability): Action => {
+interface SendSubject {
+  readonly operation: Operation;
+  readonly sends: number;
+  readonly time: Date;
+}
+const sendAction = (
+  { operation, sends, time }: SendSubject,
+  option: ProviderAvailability,
+): Action => {
   const active = activeAction(operation, time);
   if (!active.allowed) return active;
-  const blocked = userSendBlock(operation, time, option.retryAt);
+  const blocked = userSendBlock(operation, { sends, time, retryAt: option.retryAt });
   return blocked === undefined
     ? active
     : deny(blocked.code, sendForecast(operation, option.provider, blocked.retryAt));
@@ -111,15 +116,12 @@ const describe = ({ provider }: ProviderAvailability) => ({
   label: provider.label,
 });
 const deliveryActions = (
-  operation: Operation,
+  subject: SendSubject,
   delivery: Attempt,
-  availability: {
-    readonly options: readonly ProviderAvailability[];
-    readonly stopped: boolean;
-    readonly time: Date;
-  },
+  availability: { readonly options: readonly ProviderAvailability[]; readonly stopped: boolean },
 ) => {
-  const { options, stopped, time } = availability;
+  const { operation, time } = subject;
+  const { options, stopped } = availability;
   const active = activeAction(operation, time);
   const common = active.allowed && stopped ? deny("delivery_unavailable") : active;
   const send = (option: ProviderAvailability | undefined) =>
@@ -127,9 +129,9 @@ const deliveryActions = (
       ? common
       : option === undefined
         ? deny("provider_unavailable")
-        : sendAction(operation, time, option);
+        : sendAction(subject, option);
   const select = (option: ProviderAvailability | undefined) =>
-    common.allowed && !operation.snapshot.manualSelectionEnabled
+    common.allowed && !operation.snapshot.policy.manualSelectionEnabled
       ? deny("manual_selection_disabled")
       : send(option);
   const window = userSendWindow(operation, time);
@@ -143,62 +145,63 @@ const deliveryActions = (
     },
   };
 };
-export const buildSnapshot = (config: RuntimeConfiguration, operation: Operation, time: Date) =>
-  Effect.gen(function* () {
-    const delivery =
-      operation.current_attempt_id === null
-        ? undefined
-        : yield* findAttempt(operation.current_attempt_id);
-    // Code submission and every send need the policy that admitted the operation.
-    const usable = yield* policyUsable(operation);
-    if (delivery === undefined) return preparedSnapshot(operation, time, usable);
-    const stopped = operation.recipient_invalid || !usable;
-    const admissionRetry = yield* quotaRetryAt([admissionLimit(operation.recipient_token)], time);
-    const actions = deliveryActions(withAdmissionCooldown(operation, admissionRetry), delivery, {
-      options: yield* availableProviders(config, operation, time),
-      time,
-      stopped,
-    });
-    const sql = yield* SqlClient.SqlClient;
-    const evidence = yield* rows(
-      Schema.Struct({ state: Schema.String, route_position: Schema.Int }),
-      sql`SELECT a.state,a.route_position FROM otp_router.delivery_attempts a WHERE a.operation_id = ${operation.id} AND a.state IN ('accepted','delivered','uncertain') ORDER BY a.committed_at DESC NULLS LAST,a.id`,
-    );
-    const accepted = evidence.find(
-      (entry) => entry.state === "accepted" || entry.state === "delivered",
-    );
-    const provider =
-      accepted === undefined ? undefined : operation.snapshot.providers[accepted.route_position];
-    return {
-      projectId: operation.project_id,
-      operationId: operation.id,
-      ...(operation.integration_reference === null
-        ? {}
-        : { integrationReference: operation.integration_reference }),
-      revision: operation.public_revision + 1,
-      ...overallState(
-        operation,
-        {
-          ...delivery,
-          failure_category: operation.recipient_invalid
-            ? "invalid_recipient"
-            : delivery.failure_category,
-        },
-        accepted !== undefined,
-        evidence.some((entry) => entry.state === "uncertain"),
-      ),
-      channel: provider?.channel ?? null,
-      provider:
-        provider === undefined ? null : { id: provider.providerInstanceId, label: provider.label },
-      expiresAt: operation.expires_at.toISOString(),
-      serverTime: time.toISOString(),
-      actions: {
-        ...actions,
-        submitCode: submitAction(operation, time, usable),
-        close: allow(time),
-      },
-    } satisfies Snapshot;
+export const buildSnapshot = (locked: LockedOperation, facts: SendFacts) => {
+  const { operation, time } = locked;
+  const delivery =
+    operation.current_attempt_id === null
+      ? undefined
+      : locked.attempts.get(operation.current_attempt_id);
+  // Code submission and every send need the policy that admitted the operation.
+  const usable = policyUsable(facts.route);
+  if (delivery === undefined) return preparedSnapshot(operation, time, usable);
+  const cooled = withAdmissionCooldown(
+    operation,
+    quotaRetryAt(facts.blocks, [admissionLimit(operation.recipient_token)]),
+  );
+  const actions = deliveryActions({ operation: cooled, sends: sendCount(locked), time }, delivery, {
+    options: availableProviders(facts, operation),
+    stopped: operation.recipient_invalid || !usable,
   });
+  const attempts = [...locked.attempts.values()];
+  // The latest committed acceptance names the provider.
+  const accepted = attempts
+    .filter((attempt) => attempt.state === "accepted" || attempt.state === "delivered")
+    .toSorted((a, b) => {
+      const later = (b.committed_at?.getTime() ?? 0) - (a.committed_at?.getTime() ?? 0);
+      return later === 0 ? a.id.localeCompare(b.id) : later;
+    })[0];
+  const provider =
+    accepted === undefined ? undefined : operation.snapshot.providers[accepted.route_position];
+  return {
+    projectId: operation.project_id,
+    operationId: operation.id,
+    ...(operation.integration_reference === null
+      ? {}
+      : { integrationReference: operation.integration_reference }),
+    revision: operation.public_revision + 1,
+    ...overallState(
+      operation,
+      {
+        ...delivery,
+        failure_category: operation.recipient_invalid
+          ? "invalid_recipient"
+          : delivery.failure_category,
+      },
+      accepted !== undefined,
+      attempts.some((attempt) => attempt.state === "uncertain"),
+    ),
+    channel: provider?.channel ?? null,
+    provider:
+      provider === undefined ? null : { id: provider.providerInstanceId, label: provider.label },
+    expiresAt: operation.expires_at.toISOString(),
+    serverTime: time.toISOString(),
+    actions: {
+      ...actions,
+      submitCode: submitAction(operation, time, usable),
+      close: allow(time),
+    },
+  } satisfies Snapshot;
+};
 // Acceptance survives another delivery's failure or uncertainty. Only confirmed final
 // failure of that accepted delivery invalidates its evidence.
 export const overallState = (

@@ -13,7 +13,7 @@ import {
 } from "../packages/engine/src/providers/index.js";
 
 import { rows, single } from "../packages/engine/src/database/query.js";
-import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { dispatch, reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { DeliveryJob, deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { DeliveryEvent } from "../packages/engine/src/delivery/contracts.js";
 import { validateStoredKeys } from "../packages/engine/src/database/compatibility.js";
@@ -711,7 +711,7 @@ describe("independent durable external code delivery", () => {
     const job = jobs[0];
     if (job === undefined) throw new Error("Job missing");
     const payload = Schema.decodeUnknownSync(DeliveryJob)(job.data);
-    const reserved = await app().run(dispatchGate(app().configuration, payload));
+    const reserved = await app().run(reserveDispatch(app().configuration, payload));
     expect(reserved).toBeDefined();
     await close(operationId);
     await app().run(dispatch(app().configuration, payload));
@@ -740,7 +740,7 @@ describe("independent durable external code delivery", () => {
     const job = (await app().queue.fetch(deliveryQueue))[0];
     if (job === undefined) throw new Error("Job missing");
     const payload = Schema.decodeUnknownSync(DeliveryJob)(job.data);
-    await app().run(dispatchGate(app().configuration, payload));
+    await app().run(reserveDispatch(app().configuration, payload));
     await app().queue.deleteJob(deliveryQueue, job.id);
     await app().run(recoverDispatches(app().configuration));
     expect(

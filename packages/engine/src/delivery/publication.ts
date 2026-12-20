@@ -1,63 +1,73 @@
 import { DeliveryOwner } from "./owner.js";
 import { randomUUID } from "node:crypto";
-import { PgClient } from "@effect/sql-pg";
-import { Effect, Schema } from "effect";
-import { single } from "../database/query.js";
+import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
-import { persistEvent } from "../history/publication.js";
-import { databaseTime } from "../database/transaction.js";
-import { type DeliveryEvent, Snapshot } from "./contracts.js";
+import type { DeliveryEvent, Snapshot } from "./contracts.js";
 import { canonical } from "../crypto.js";
-import { Changes } from "./changes.js";
-import { findOperation } from "./store.js";
+import { loadSendFacts } from "./eligibility.js";
+import { routeFacts } from "./read.js";
 import { atServerTime, buildSnapshot } from "./snapshot.js";
-import type { Operation } from "./records.js";
+import { updateOperation, type LockedOperation, type Work } from "./work.js";
 
 const comparable = (snapshot: Snapshot) => {
   const { revision: _revision, ...value } = atServerTime(snapshot, "");
   return canonical(value);
 };
-export const publish = (config: RuntimeConfiguration, operation: Operation, time: Date) =>
+// An owning challenge embeds this snapshot: its caller publishes the challenge afterwards.
+export const publishOperation = (config: RuntimeConfiguration, locked: LockedOperation) =>
   Effect.gen(function* () {
+    const { operation, time } = locked;
     const previous = operation.public_snapshot;
-    if (previous?.state === "closed" || previous?.state === "expired") return previous;
-    const next = yield* buildSnapshot(config, operation, time);
+    if (
+      previous !== null &&
+      (!locked.stale || previous.state === "closed" || previous.state === "expired")
+    ) {
+      locked.stale = false;
+      return previous;
+    }
+    const route = yield* routeFacts(locked);
+    // Only an active operation forecasts sends; every other state denies them outright.
+    const facts =
+      operation.state === "active"
+        ? yield* loadSendFacts(config.settings, operation.recipient_token, { route, time })
+        : { route, time, blocks: [], common: [] };
+    const next = buildSnapshot(locked, facts);
+    locked.stale = false;
     if (previous !== null && comparable(previous) === comparable(next)) return previous;
-    const sql = yield* PgClient.PgClient;
-    const event: Omit<DeliveryEvent, "sequence"> = {
+    const body: Omit<DeliveryEvent, "sequence"> = {
       projectId: operation.project_id,
       eventId: randomUUID(),
       type: "delivery.updated",
       occurredAt: time.toISOString(),
       delivery: next,
     };
-    yield* sql`UPDATE otp_router.delivery_operations SET public_revision = ${next.revision}, public_snapshot = ${sql.json(next)} WHERE id = ${operation.id}`;
-    yield* persistEvent(event);
+    updateOperation(locked, { public_revision: next.revision, public_snapshot: next });
+    locked.events.push({
+      id: body.eventId,
+      projectId: operation.project_id,
+      operationId: operation.id,
+      subjectId: operation.id,
+      kind: body.type,
+      revision: next.revision,
+      occurredAt: time,
+      body,
+    });
     return next;
   });
-export const flushChanges = (config: RuntimeConfiguration, time?: Date) =>
+const refresh = (config: RuntimeConfiguration, locked: LockedOperation) =>
   Effect.gen(function* () {
-    const changes = yield* Changes;
-    if (changes === undefined) return;
-    for (const id of changes) {
-      const publishedAt = time ?? (yield* databaseTime);
-      const operation = yield* findOperation(id);
-      const owner = operation.owner === "challenge" ? yield* DeliveryOwner : undefined;
-      const delivery = yield* publish(config, operation, publishedAt);
-      if (owner !== undefined) yield* owner.publish(operation, publishedAt, delivery);
-    }
-    changes.clear();
+    const { stale } = locked;
+    const delivery = yield* publishOperation(config, locked);
+    if (stale && locked.operation.owner === "challenge")
+      yield* (yield* DeliveryOwner).publish(locked, delivery);
+    return delivery;
   });
-// Publish before saving the mutation receipt, including any owning challenge.
-export const snapshot = (config: RuntimeConfiguration, operation: Operation, time: Date) =>
+export const publishStale = (config: RuntimeConfiguration, work: Work) =>
   Effect.gen(function* () {
-    yield* flushChanges(config, time);
-    const sql = yield* PgClient.PgClient;
-    const current = yield* single(
-      Schema.Struct({ public_snapshot: Schema.NullOr(Snapshot) }),
-      sql`SELECT public_snapshot FROM otp_router.delivery_operations WHERE id = ${operation.id}`,
-    );
-    if (current.public_snapshot === null)
-      return yield* Effect.die(new Error("Delivery snapshot missing after publication"));
-    return atServerTime(current.public_snapshot, time.toISOString());
+    for (const locked of work.operations.values()) if (locked.stale) yield* refresh(config, locked);
   });
+// Publish before saving the mutation receipt, so the receipt embeds the committed snapshot.
+export const snapshot = (config: RuntimeConfiguration, locked: LockedOperation) =>
+  refresh(config, locked).pipe(
+    Effect.map((current) => atServerTime(current, locked.time.toISOString())),
+  );

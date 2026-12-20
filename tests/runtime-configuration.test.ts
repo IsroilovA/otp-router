@@ -4,12 +4,12 @@ import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { RouterConfig } from "../packages/engine/src/config/runtime.js";
 import { validateStoredKeys } from "../packages/engine/src/database/compatibility.js";
 import { rows } from "../packages/engine/src/database/query.js";
-import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { dispatch, reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import {
   ProviderCallbacks,
   ProviderCallbacksLive,
 } from "../packages/engine/src/delivery/provider-callbacks.js";
-import { lockQuotas, sendLimits } from "../packages/engine/src/delivery/quotas.js";
+import { lockQuotas } from "../packages/engine/src/delivery/quotas.js";
 import {
   CallbackAuthenticationError,
   CallbackFormatError,
@@ -622,7 +622,7 @@ it.each(["managed", "external"] as const)(
 it("keeps committed credentials and older callback keys through rotation, retirement, and late evidence", async () => {
   await create();
   const work = await job();
-  const reserved = await app().run(dispatchGate(app().configuration, work));
+  const reserved = await app().run(reserveDispatch(app().configuration, work));
   if (reserved === undefined) throw new Error("Missing committed dispatch");
   const old = await read("account", "r-account-one");
   await rotate(old.id, "send", { token: "rotated" });
@@ -849,7 +849,7 @@ it("commits secret-free replay and audit atomically, checks current rotation per
   const persisted = await h.run(
     rows(
       Schema.Struct({ value: Schema.String }),
-      h.pg`SELECT response::text AS value FROM otp_router.runtime_receipts UNION ALL SELECT data::text FROM otp_router.runtime_resources UNION ALL SELECT row_to_json(e)::text FROM otp_router.runtime_events e UNION ALL SELECT ciphertext::text FROM otp_router.account_secret_versions WHERE ciphertext IS NOT NULL`,
+      h.pg`SELECT response::text AS value FROM otp_router.runtime_receipts UNION ALL SELECT identity::text FROM otp_router.provider_accounts UNION ALL SELECT settings::text FROM otp_router.instance_revisions UNION ALL SELECT row_to_json(e)::text FROM otp_router.runtime_events e UNION ALL SELECT ciphertext::text FROM otp_router.account_secret_versions WHERE ciphertext IS NOT NULL`,
     ),
   );
   expect(JSON.stringify(persisted)).not.toContain("high-entropy-secret");
@@ -883,16 +883,14 @@ it("serializes disable against dispatch commitment while permitting an already c
           h.pg`SELECT recipient_token FROM otp_router.delivery_operations WHERE id = ${created.body.operationId}`,
         ))[0];
         if (record === undefined) return yield* Effect.die(new Error("Missing operation"));
-        yield* lockQuotas(
-          yield* sendLimits(h.configuration.settings, record.recipient_token, "r-first", "demo"),
-        );
+        yield* lockQuotas([{ scope: "recipient", scopeId: record.recipient_token }]);
         entered.resolve();
         yield* Effect.promise(() => release.promise);
       }),
     ),
   );
   await entered.promise;
-  const sending = h.run(dispatchGate(h.configuration, work));
+  const sending = h.run(reserveDispatch(h.configuration, work));
   const waitForBlocked = async () => {
     for (let i = 0; i < 500; i++) {
       const records = await h.run(

@@ -1,15 +1,15 @@
-import { suppressPendingAttempts } from "./attempts.js";
-import { admissionLimit, quotaRetryAt, countQuotas } from "./quotas.js";
-import { SqlClient } from "effect/sql";
+import { policyUsable } from "../runtime/route.js";
+import { admissionLimit, countQuotas, quotaRetryAt } from "./quotas.js";
 import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
 import { DomainError } from "../errors.js";
 import type { DeliveryInput } from "./input.js";
 import type { Operation, Attempt } from "./records.js";
-import { findOperation, findAttempt, requireActive } from "./store.js";
+import { requireActive } from "./store.js";
+import { routeFacts } from "./read.js";
 import {
   availableProviders,
-  policyUsable,
+  loadSendFacts,
   resolveChoice,
   resendTarget,
   userSendBlock,
@@ -19,6 +19,13 @@ import {
   type SendWindow,
 } from "./eligibility.js";
 import { createIntent, schedule } from "./schedule.js";
+import {
+  requireAttempt,
+  sendCount,
+  suppressPendingAttempts,
+  updateOperation,
+  type LockedOperation,
+} from "./work.js";
 const selectTarget = (
   operation: Operation,
   current: Attempt,
@@ -28,7 +35,7 @@ const selectTarget = (
   const { available, window } = options;
   switch (input.action) {
     case "select":
-      return resolveChoice(operation.snapshot, input.choice, available, window);
+      return resolveChoice(operation.snapshot.policy, input.choice, available, window);
     case "resend": {
       const target = resendTarget(available, current, window);
       return target === undefined
@@ -37,40 +44,51 @@ const selectTarget = (
     }
   }
 };
+export const cooldownEnd = ({ snapshot }: Operation, time: Date) =>
+  new Date(time.getTime() + snapshot.policy.resendCooldownSeconds * 1000);
+/** The caller holds the recipient's admission quota lock as well as the operation lock. */
 export const requestSend = (
   config: RuntimeConfiguration,
-  operation: Operation,
+  locked: LockedOperation,
   input: DeliveryInput,
-  authority: { readonly time: Date; readonly principalId: string },
+  principalGrantId: string,
 ) =>
   Effect.gen(function* () {
-    const { time, principalId } = authority;
-    yield* requireActive(operation);
+    yield* requireActive(locked);
+    const { operation, time } = locked;
+    const route = yield* routeFacts(locked);
     if (
       operation.current_attempt_id === null ||
       operation.recipient_invalid ||
-      !(yield* policyUsable(operation))
+      !policyUsable(route)
     )
       return yield* new DomainError({ code: "delivery_unavailable" });
-    const current = yield* findAttempt(operation.current_attempt_id);
-    const admission = yield* quotaRetryAt([admissionLimit(operation.recipient_token)], time);
-    const cooled = withAdmissionCooldown(operation, admission);
+    const current = yield* requireAttempt(locked, operation.current_attempt_id);
+    const facts = yield* loadSendFacts(config.settings, operation.recipient_token, { route, time });
+    const admission = admissionLimit(operation.recipient_token);
+    const cooled = withAdmissionCooldown(operation, quotaRetryAt(facts.blocks, [admission]));
     const target = yield* selectTarget(operation, current, input, {
-      available: yield* availableProviders(config, operation, time),
+      available: availableProviders(facts, operation),
       window: userSendWindow(cooled, time),
     });
-    const blocked = userSendBlock(cooled, time, target.retryAt);
+    const blocked = userSendBlock(cooled, {
+      sends: sendCount(locked),
+      time,
+      retryAt: target.retryAt,
+    });
     if (blocked !== undefined) return yield* new DomainError(blocked);
-    const intentId = yield* createIntent(operation, input.action, { time, principalId });
-    const sql = yield* SqlClient.SqlClient;
-    yield* suppressPendingAttempts(operation.id);
-    yield* sql`UPDATE otp_router.delivery_operations SET routing_revision = routing_revision + 1, automatic_stopped = false, next_user_send_at = ${new Date(time.getTime() + operation.snapshot.resendCooldownSeconds * 1000)} WHERE id = ${operation.id}`;
-    const attemptId = yield* schedule(
-      yield* findOperation(operation.id),
-      target.position,
-      input.action,
-      { time, intentId },
-    );
-    yield* countQuotas([admissionLimit(operation.recipient_token)], attemptId, time);
+    const intentId = yield* createIntent(locked, input.action, principalGrantId);
+    suppressPendingAttempts(locked);
+    updateOperation(locked, {
+      routing_revision: operation.routing_revision + 1,
+      automatic_stopped: false,
+      next_user_send_at: cooldownEnd(operation, time),
+    });
+    const attemptId = yield* schedule(locked, {
+      position: target.position,
+      reason: input.action,
+      intentId,
+    });
+    yield* countQuotas([admission], attemptId, time);
     return attemptId;
   });
