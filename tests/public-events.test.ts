@@ -30,6 +30,7 @@ import {
   deliveryQueue,
   notificationQueue,
 } from "../packages/engine/src/queue/contracts.js";
+import { enqueueNotification } from "../packages/engine/src/queue/jobs.js";
 import { startWorkers } from "../packages/engine/src/worker/run.js";
 import { RouterConfig } from "../packages/engine/src/config/runtime.js";
 
@@ -577,6 +578,31 @@ it("retries immutable signed events independently, recovers missing jobs, retain
       ),
     ),
   ).toEqual({ count: 0 });
+});
+
+it("recovers every missing notification job without duplicating one already queued", async () => {
+  const harness = app();
+  const created = await create();
+  const job = await gate();
+  await outcome(job.attemptId, "accepted");
+  const pending = await harness.run(
+    rows(
+      Schema.Struct({ event_id: Schema.String }),
+      harness.pg`SELECT event_id FROM otp_router.notifications WHERE state = 'pending' ORDER BY event_id`,
+    ),
+  );
+  const queued = (await events(created.challengeId))[0];
+  if (queued === undefined) throw new Error("Event missing");
+  expect(pending.length).toBeGreaterThan(1);
+  await harness.queue.deleteAllJobs();
+  await harness.run(enqueueNotification(queued.eventId, new Date(0)));
+  await harness.run(recoverNotifications);
+  const jobs = await harness.queue.fetch<{ eventId: string }>(notificationQueue, {
+    batchSize: pending.length + 1,
+  });
+  expect(jobs.map((entry) => entry.data.eventId).sort()).toEqual(
+    pending.map((entry) => entry.event_id),
+  );
 });
 
 it("durably deduplicates authenticated receipts and never overwrites a higher revision with an older event or creation response", async () => {
