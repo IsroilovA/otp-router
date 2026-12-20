@@ -2,16 +2,14 @@ import { requireAccess, requireActiveProject } from "../projects/store.js";
 import { admissionLimit, lockQuotas } from "../delivery/quotas.js";
 import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
-import { databaseTime } from "../database/transaction.js";
 import type { DeliveryInput } from "../delivery/input.js";
 import { requestSend } from "../delivery/actions.js";
 import { requestedForecast } from "../delivery/snapshot.js";
 import { type ChallengeMutation, SendResult } from "./contracts.js";
-import { operation, lockOperation, replay, saveResult } from "./idempotency.js";
-import { findChallenge, expire, requireActive } from "./store.js";
-import { findProjectChallenge } from "./store.js";
+import { replay, requestIdentity, saveResult } from "../requests/idempotency.js";
+import { withSubjectSnapshot } from "../requests/refusal.js";
+import { findReference, lockChallenge, requireActive } from "./store.js";
 import { snapshot } from "./publication.js";
-import { withChallengeSnapshot } from "./refusal.js";
 import { domainTransaction } from "../delivery/transaction.js";
 export const requestDelivery = (
   config: RuntimeConfiguration,
@@ -20,41 +18,34 @@ export const requestDelivery = (
   domainTransaction(
     config,
     Effect.gen(function* () {
+      const { crypto } = config.settings;
       const access = yield* requireAccess(request.projectId, request.principalId);
-      const op = operation(config.settings.crypto, request, "deliver");
-      yield* lockOperation(op);
-      const previous = yield* replay(config.settings.crypto, op, SendResult);
+      const identity = requestIdentity(crypto, "managed", {
+        ...request,
+        action: "deliver",
+        target: request.challengeId,
+      });
+      const previous = yield* replay(crypto, identity, SendResult);
       if (previous !== undefined) return previous;
       yield* requireActiveProject(access.project);
-      const initial = yield* findProjectChallenge(request.projectId, request.challengeId);
+      const reference = yield* findReference(request.projectId, request.challengeId);
       return yield* Effect.gen(function* () {
-        yield* lockQuotas([admissionLimit(initial.delivery.recipient_token)]);
-        const locked = yield* findChallenge(request.challengeId, true);
-        const time = yield* databaseTime;
-        const challenge = yield* expire(locked, time);
+        yield* lockQuotas([admissionLimit(reference.recipient_token)]);
+        const { challenge, delivery } = yield* lockChallenge(reference.operation_id);
         yield* requireActive(challenge);
-        const attemptId = yield* requestSend(config, challenge.delivery, request.input, {
-          time,
-          principalId: request.principalId,
-        });
+        const attemptId = yield* requestSend(config, delivery, request.input, access.grantId);
         const response: SendResult = {
           outcome: "delivery_queued",
           replayed: false,
-          body: {
-            attemptId,
-            challenge: yield* snapshot(config, yield* findChallenge(challenge.id), time),
-          },
+          body: { attemptId, challenge: yield* snapshot(config, delivery) },
         };
-        return yield* saveResult(config.settings.crypto, op, {
-          challengeId: challenge.id,
-          response,
-          active: true,
-          time,
-        });
+        return yield* saveResult(crypto, identity, delivery, response);
       }).pipe(
-        withChallengeSnapshot(config, initial.id, (actions) =>
-          requestedForecast(actions, request.input),
-        ),
+        withSubjectSnapshot({
+          operationId: reference.operation_id,
+          snapshot: (locked) => snapshot(config, locked),
+          requested: ({ actions }) => requestedForecast(actions, request.input),
+        }),
       );
     }),
   );

@@ -97,8 +97,6 @@ export const createSchema = Effect.gen(function* () {
     SELECT o.id,jsonb_build_object(
       'policyId',o.policy_id,'policyRevision',o.policy_revision,'policy',p.settings,
       'authorizationRequired',o.authorization_required,
-      'maxSends',p.settings->'maxSends','resendCooldownSeconds',p.settings->'resendCooldownSeconds',
-      'manualSelectionEnabled',p.settings->'manualSelectionEnabled',
       'providers',(SELECT jsonb_agg(jsonb_build_object(
         'providerInstanceId',r.provider_instance_id,'label',r.label,'pluginId',r.plugin_id,'contractVersion',r.contract_version,
         'channel',r.channel,'resolvedLocale',r.resolved_locale,'template',r.template,
@@ -147,6 +145,7 @@ export const createSchema = Effect.gen(function* () {
     routing_revision integer NOT NULL CHECK (routing_revision > 0),
     reason text NOT NULL CHECK (reason IN ('initial','fallback','resend','select')),
     revision integer NOT NULL DEFAULT 0 CHECK (revision >= 0), public_snapshot jsonb, creation_sequence bigint,
+    evidence_count integer NOT NULL DEFAULT 0 CHECK (evidence_count >= 0),
     created_at timestamptz NOT NULL,
     state text NOT NULL CHECK (state IN ('pending','dispatching','accepted','delivered','failed','uncertain','suppressed')),
     acceptance text CHECK (acceptance IN ('accepted','not_accepted','unknown')),
@@ -198,8 +197,7 @@ export const createSchema = Effect.gen(function* () {
   // Events and receipts retain historical attribution after domain history is removed.
   yield* sql`CREATE TABLE otp_router.events (
     id uuid PRIMARY KEY, subject_id uuid NOT NULL, kind text NOT NULL CHECK (kind IN ('challenge.updated','delivery.updated','attempt.updated','attempt.evidence')), revision integer NOT NULL CHECK (revision > 0),
-    project_id text NOT NULL, operation_id uuid NOT NULL, stream_sequence bigint,
-    transaction_id xid8 NOT NULL DEFAULT pg_current_xact_id(), ordinal bigserial NOT NULL,
+    project_id text NOT NULL, operation_id uuid NOT NULL, stream_sequence bigint NOT NULL,
     occurred_at timestamptz NOT NULL, body text NOT NULL,
     UNIQUE(kind,subject_id,revision)
   )`;
@@ -208,7 +206,6 @@ export const createSchema = Effect.gen(function* () {
   yield* sql`CREATE UNIQUE INDEX events_stream ON otp_router.events(project_id,stream_sequence)`;
   yield* sql`CREATE INDEX events_operation ON otp_router.events(project_id,operation_id,stream_sequence)`;
   yield* sql`CREATE INDEX events_subject ON otp_router.events(project_id,subject_id,stream_sequence)`;
-  yield* sql`CREATE INDEX events_transaction ON otp_router.events(transaction_id) WHERE stream_sequence IS NULL`;
   yield* sql`CREATE INDEX events_retention ON otp_router.events(occurred_at)`;
   yield* sql`CREATE TABLE otp_router.notifications (
     event_id uuid PRIMARY KEY REFERENCES otp_router.events(id) ON DELETE CASCADE,
@@ -259,20 +256,15 @@ export const createSchema = Effect.gen(function* () {
   yield* sql`CREATE INDEX receipts_operation ON otp_router.request_receipts(operation_id)`;
   yield* sql`CREATE INDEX receipts_retention ON otp_router.request_receipts(retain_until)`;
   // Quota facts have their own lifetime. They deliberately do not reference domain history.
-  yield* sql`CREATE TABLE otp_router.quota_events (
-    event_id uuid NOT NULL, kind text NOT NULL CHECK (kind IN ('create','send','guess','admission')),
-    occurred_at timestamptz NOT NULL, PRIMARY KEY (event_id,kind)
-  )`;
-  yield* sql`CREATE TABLE otp_router.quota_allocations (
-    scope text NOT NULL CHECK (scope IN ('recipient','project','instance','account','shared','deployment')),
-    scope_id text NOT NULL, event_id uuid NOT NULL, kind text NOT NULL,
+  yield* sql`CREATE TABLE otp_router.quota_usage (
+    scope text NOT NULL CHECK (scope IN ('recipient','project','shared','deployment')),
+    scope_id text NOT NULL, kind text NOT NULL CHECK (kind IN ('create','send','guess','admission')),
+    event_id uuid NOT NULL, occurred_at timestamptz NOT NULL,
     PRIMARY KEY (scope,scope_id,kind,event_id),
-    FOREIGN KEY (event_id,kind) REFERENCES otp_router.quota_events(event_id,kind) ON DELETE CASCADE,
     CHECK ((scope = 'deployment') = (scope_id = ''))
   )`;
-  yield* sql`CREATE INDEX quota_window ON otp_router.quota_events(kind,occurred_at,event_id)`;
-  yield* sql`CREATE INDEX quota_retention ON otp_router.quota_events(occurred_at)`;
-  yield* sql`CREATE INDEX quota_allocations_event ON otp_router.quota_allocations(event_id,kind)`;
+  yield* sql`CREATE INDEX quota_window ON otp_router.quota_usage(scope,scope_id,kind,occurred_at)`;
+  yield* sql`CREATE INDEX quota_retention ON otp_router.quota_usage(occurred_at)`;
   yield* sql`CREATE TABLE otp_router.provider_restrictions(provider_instance_id text PRIMARY KEY,retry_at timestamptz NOT NULL)`;
   yield* sql`CREATE TABLE otp_router.deployment_identity(singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),deployment_id text NOT NULL,recipient_key_fingerprint text NOT NULL)`;
   yield* runtimeProjectSchema;

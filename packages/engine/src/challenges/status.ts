@@ -1,30 +1,29 @@
 import { Effect } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
-import { databaseTime } from "../database/transaction.js";
 import type { StatusResult } from "./contracts.js";
 import { domainTransaction } from "../delivery/transaction.js";
-import { expire, findChallenge } from "./store.js";
-import { publish, snapshot } from "./publication.js";
+import { findReference, lockChallenge } from "./store.js";
+import { snapshot } from "./publication.js";
 
-export const challengeStatus = (config: RuntimeConfiguration, id: string) =>
+/** The caller has established the principal's access to the project. */
+export const challengeStatus = (config: RuntimeConfiguration, projectId: string, id: string) =>
   domainTransaction(
     config,
     Effect.gen(function* () {
-      const locked = yield* findChallenge(id, true);
-      const time = yield* databaseTime;
-      const challenge = yield* expire(locked, time);
-      const delivery = challenge.delivery.public_snapshot;
+      const reference = yield* findReference(projectId, id);
+      const { challenge, delivery } = yield* lockChallenge(reference.operation_id);
+      const stored = challenge.public_snapshot;
+      // Removing the guess limit lifts a published verification block without any other change.
       if (
         config.settings.recipientGuessLimit15m === null &&
         challenge.verification_state === "active" &&
-        challenge.public_snapshot?.actions.verify.reason === "rate_limited" &&
-        delivery !== null
+        stored?.actions.verify.reason === "rate_limited"
       )
-        yield* publish(config, challenge, delivery, time);
+        delivery.stale = true;
       return {
         outcome: "completed",
         replayed: false,
-        body: yield* snapshot(config, challenge, time),
+        body: yield* snapshot(config, delivery, stored),
       } satisfies StatusResult;
     }),
   );

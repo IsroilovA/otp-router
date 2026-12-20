@@ -7,7 +7,7 @@ import { Queue } from "../queue/client.js";
 import { cleanupQueue, deliveryQueue, expiryQueue, notificationQueue } from "../queue/contracts.js";
 import { jobHandlers, maintain } from "./handlers.js";
 
-export const WorkerSettings = Schema.Struct({
+const WorkerSettings = Schema.Struct({
   concurrency: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 64 })),
   shutdownGraceMs: Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 120000 })),
 });

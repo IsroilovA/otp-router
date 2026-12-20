@@ -12,8 +12,8 @@ import {
   type Snapshot,
   type VerifyInput,
 } from "@otp-router/engine/challenges";
-import { makeWebHandler } from "./transport.js";
-import { WebhookError, WebhookHandler } from "./callbacks/contracts.js";
+import { ProviderCallbackError, ProviderCallbacks } from "@otp-router/engine";
+import { testWebHandler } from "../../../../tests/http.js";
 
 const API_KEY = "test-api-key-with-at-least-thirty-two-bytes";
 
@@ -118,29 +118,29 @@ describe("HTTP transport", () => {
     },
   });
 
-  const webhooks = WebhookHandler.of({
-    handshake: (input) =>
+  const callbacks = ProviderCallbacks.of({
+    decode: (input) =>
       input.providerInstanceId === "meta-primary"
         ? Effect.succeed({
+            _tag: "Handshake",
             status: 202,
             contentType: "application/octet-stream",
-            body: new TextEncoder().encode(input.query["hub.challenge"]?.toString() ?? ""),
+            body: new TextEncoder().encode(input.callback.query["hub.challenge"] ?? ""),
           })
-        : Effect.fail(new WebhookError({ code: "unknown_instance" })),
+        : Effect.fail(new ProviderCallbackError({ code: "unknown_instance" })),
     ingest: (input) => {
       if (!callbackAvailable) {
-        return Effect.fail(new WebhookError({ code: "temporarily_unavailable" }));
+        return Effect.fail(new ProviderCallbackError({ code: "temporarily_unavailable" }));
       }
-      callbackBodies.push(input.body);
+      callbackBodies.push(input.callback.body);
       return Effect.void;
     },
   });
 
-  const server = makeWebHandler(
+  const server = testWebHandler(
     {
       administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
       principals: [{ id: "backend", keys: [API_KEY] }],
-      webhookBodyLimitBytes: 64,
     },
     {
       runtime: {
@@ -157,7 +157,7 @@ describe("HTTP transport", () => {
         audit: () => Effect.fail(new DomainError({ code: "admin_forbidden" })),
       },
       router,
-      webhooks,
+      callbacks,
       history: {
         events: () => Effect.fail(new DomainError({ code: "temporarily_unavailable" })),
         attempts: () => Effect.fail(new DomainError({ code: "temporarily_unavailable" })),
@@ -465,7 +465,7 @@ describe("HTTP transport", () => {
     const oversized = await server.handler(
       new Request("http://router.test/webhooks/meta-primary", {
         method: "POST",
-        body: "x".repeat(65),
+        body: "x".repeat(256 * 1024 + 1),
       }),
     );
     expect(oversized.status).toBe(413);

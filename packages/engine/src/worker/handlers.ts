@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
 import { dispatch } from "../delivery/dispatch.js";
-import { deliveryStatus } from "../delivery/service.js";
+import { expireOperation } from "../delivery/lifecycle.js";
 import { cleanup } from "../maintenance.js";
 import { notifyEvent, recoverNotifications } from "../notifications/send.js";
 import {
@@ -35,8 +35,7 @@ export const jobHandlers = (config: RuntimeConfiguration) => ({
     ),
   [expiryQueue]: (job: ClaimedJob) =>
     Schema.decodeUnknownEffect(ExpiryJob)(job.data).pipe(
-      Effect.flatMap(({ operationId }) => deliveryStatus(config, operationId)),
-      Effect.asVoid,
+      Effect.flatMap(({ operationId }) => expireOperation(config, operationId)),
       (effect) => observeJob(effect, { queue: expiryQueue, jobId: job.id }),
     ),
 });

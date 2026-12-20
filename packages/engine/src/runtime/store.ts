@@ -1,43 +1,119 @@
 import { Effect, Schema } from "effect";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type Statement } from "effect/sql";
 import { rows } from "../database/query.js";
 import { DomainError } from "../errors.js";
-import { ResourceData, ResourceKind, type ResourceSnapshot, ResourceState } from "./contracts.js";
+import {
+  AccountData,
+  InstanceData,
+  PolicyData,
+  type ResourceKind,
+  type ResourceSnapshot,
+  ResourceState,
+  ScopeData,
+} from "./contracts.js";
 
-// Runtime authority precedes project, request identity, sorted quotas, operation, and event locks.
-// Shared readers can commit concurrently; administration serializes all authority changes.
-export const lockRuntime = (exclusive = false) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    if (exclusive) yield* sql`SELECT pg_advisory_xact_lock(715736294142)`;
-    else yield* sql`SELECT pg_advisory_xact_lock_shared(715736294142)`;
-  });
-export const ResourceRecord = Schema.Struct({
-  id: Schema.String,
-  kind: ResourceKind,
-  revision: Schema.Int,
+type Kind = typeof ResourceKind.Type;
+const identity = { id: Schema.String, revision: Schema.Int };
+const lifecycle = {
+  ...identity,
   configuration_revision: Schema.Int,
   epoch: Schema.Int,
-  state: Schema.NullOr(ResourceState),
-  data: ResourceData,
+  state: ResourceState,
+};
+const Account = Schema.Struct({
+  ...lifecycle,
+  data: AccountData,
   send_version: Schema.NullOr(Schema.String),
   callback_version: Schema.NullOr(Schema.String),
 });
-export type ResourceRecord = typeof ResourceRecord.Type;
-export const resource = (kind: typeof ResourceKind.Type, id: string) =>
+const Instance = Schema.Struct({ ...lifecycle, data: InstanceData });
+const PolicyRecord = Schema.Struct({ ...lifecycle, data: PolicyData });
+const Scope = Schema.Struct({ ...identity, data: ScopeData });
+type AccountRecord = typeof Account.Type;
+export type ResourceRecord =
+  AccountRecord | typeof Instance.Type | typeof PolicyRecord.Type | typeof Scope.Type;
+
+const readAccounts = (filter: Statement.Fragment) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const value = (yield* rows(
-      ResourceRecord,
-      sql`SELECT * FROM otp_router.runtime_resources WHERE kind = ${kind} AND id = ${id}`,
-    ))[0];
-    if (value === undefined) return yield* new DomainError({ code: "resource_not_found" });
-    return value;
+    return yield* rows(
+      Account,
+      sql`SELECT r.id,r.revision,1 AS configuration_revision,r.epoch,r.state,
+        jsonb_build_object('kind','account','adapterId',r.adapter_id,'schemaVersion',r.schema_version,'identity',r.identity,
+          'scopeIds',COALESCE((SELECT jsonb_agg(m.scope_id ORDER BY m.scope_id) FROM otp_router.account_allowances m WHERE m.account_id = r.id),'[]'::jsonb)) AS data,
+        (SELECT version_id FROM otp_router.account_current_secrets c WHERE c.account_id = r.id AND c.purpose = 'send') AS send_version,
+        (SELECT version_id FROM otp_router.account_current_secrets c WHERE c.account_id = r.id AND c.purpose = 'callback') AS callback_version
+      FROM otp_router.provider_accounts r ${filter}`,
+    );
   });
+const readInstances = (filter: Statement.Fragment) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* rows(
+      Instance,
+      sql`SELECT r.id,r.revision,r.configuration_revision,r.epoch,r.state,
+        jsonb_build_object('kind','instance','accountId',r.account_id,'settings',v.settings,
+          'scopeIds',COALESCE((SELECT jsonb_agg(m.scope_id ORDER BY m.scope_id) FROM otp_router.instance_allowances m WHERE m.instance_id = r.id),'[]'::jsonb)) AS data
+      FROM otp_router.provider_instances r JOIN otp_router.instance_revisions v ON (v.instance_id,v.revision) = (r.id,r.configuration_revision) ${filter}`,
+    );
+  });
+const readPolicies = (filter: Statement.Fragment) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* rows(
+      PolicyRecord,
+      sql`SELECT r.id,r.revision,r.configuration_revision,r.epoch,r.state,jsonb_build_object('kind','policy','settings',v.settings) AS data
+      FROM otp_router.routing_policies r JOIN otp_router.policy_configurations v ON (v.policy_id,v.revision) = (r.id,r.configuration_revision) ${filter}`,
+    );
+  });
+const readScopes = (filter: Statement.Fragment) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* rows(
+      Scope,
+      sql`SELECT r.id,r.revision,jsonb_build_object('kind','scope','limits',jsonb_build_object('sendLimit15m',r.send_limit_15m,'sendLimit24h',r.send_limit_24h)) AS data
+      FROM otp_router.allowance_scopes r ${filter}`,
+    );
+  });
+const required = <A>(found: ReadonlyArray<A>) =>
+  found[0] === undefined
+    ? Effect.fail(new DomainError({ code: "resource_not_found" }))
+    : Effect.succeed(found[0]);
+const byId = (id: string) => Effect.map(SqlClient.SqlClient, (sql) => sql`WHERE r.id = ${id}`);
+
+export const findAccount = (id: string) =>
+  byId(id).pipe(Effect.flatMap(readAccounts), Effect.flatMap(required));
+export const findInstance = (id: string) =>
+  byId(id).pipe(Effect.flatMap(readInstances), Effect.flatMap(required));
+/** Resources of one kind, for administration. The filter applies to the resource table `r`. */
+export const readResources = (
+  kind: Kind,
+  filter: Statement.Fragment,
+): Effect.Effect<
+  ReadonlyArray<ResourceRecord>,
+  Effect.Error<ReturnType<typeof readAccounts>>,
+  SqlClient.SqlClient
+> => {
+  switch (kind) {
+    case "account":
+      return readAccounts(filter);
+    case "instance":
+      return readInstances(filter);
+    case "policy":
+      return readPolicies(filter);
+    case "scope":
+      return readScopes(filter);
+  }
+};
+export const resource = (kind: Kind, id: string) =>
+  byId(id).pipe(
+    Effect.flatMap((filter) => readResources(kind, filter)),
+    Effect.flatMap(required),
+  );
+export const isRetired = (value: ResourceRecord) => "state" in value && value.state === "retired";
 export const publicResource = (value: ResourceRecord): typeof ResourceSnapshot.Type => {
-  if (value.data.kind === "scope")
-    return { id: value.id, revision: value.revision, data: value.data };
-  if (value.state === null) throw new Error("Missing resource lifecycle");
+  if (!("state" in value)) return { id: value.id, revision: value.revision, data: value.data };
+  const account = "send_version" in value ? value : undefined;
   return {
     id: value.id,
     revision: value.revision,
@@ -45,87 +121,7 @@ export const publicResource = (value: ResourceRecord): typeof ResourceSnapshot.T
     epoch: value.epoch,
     state: value.state,
     data: value.data,
-    sendCredentialVersion: value.send_version,
-    callbackVersion: value.callback_version,
+    sendCredentialVersion: account?.send_version ?? null,
+    callbackVersion: account?.callback_version ?? null,
   };
 };
-export const activeGrant = (projectId: string, kind: typeof ResourceKind.Type, id: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    return (yield* rows(
-      Schema.Struct({ id: Schema.String }),
-      sql`SELECT id FROM otp_router.runtime_grants WHERE project_id = ${projectId} AND kind = ${kind} AND resource_id = ${id} AND revoked_at IS NULL`,
-    ))[0]?.id;
-  });
-export const instanceAuthority = (projectId: string, instanceId: string, savedGrantId?: string) =>
-  Effect.gen(function* () {
-    const instance = yield* resource("instance", instanceId);
-    if (instance.data.kind !== "instance")
-      return yield* Effect.die(new Error("Invalid resource kind"));
-    const account = yield* resource("account", instance.data.accountId);
-    const sql = yield* SqlClient.SqlClient;
-    const grantId =
-      savedGrantId === undefined
-        ? ((yield* activeGrant(projectId, "instance", instanceId)) ??
-          (yield* activeGrant(projectId, "account", account.id)))
-        : (yield* rows(
-            Schema.Struct({ id: Schema.String }),
-            sql`SELECT id FROM otp_router.runtime_grants WHERE id = ${savedGrantId} AND project_id = ${projectId} AND revoked_at IS NULL AND ((kind = 'instance' AND resource_id = ${instanceId}) OR (kind = 'account' AND resource_id = ${account.id}))`,
-          ))[0]?.id;
-    return grantId === undefined || instance.state !== "enabled" || account.state !== "enabled"
-      ? undefined
-      : { instance, account, grantId };
-  });
-export const revisionValid = (kind: typeof ResourceKind.Type, id: string, revision: number) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    return (
-      (yield* rows(
-        Schema.Struct({ valid: Schema.Boolean }),
-        sql`SELECT EXISTS (SELECT 1 FROM otp_router.runtime_revisions WHERE kind = ${kind} AND resource_id = ${id} AND revision = ${revision} AND NOT invalidated) AS valid`,
-      ))[0]?.valid === true
-    );
-  });
-export const Authority = Schema.Struct({
-  policyGrantId: Schema.String,
-  policyEpoch: Schema.Int,
-  steps: Schema.Array(
-    Schema.Struct({
-      instanceId: Schema.String,
-      accountEpoch: Schema.Int,
-      instanceEpoch: Schema.Int,
-      grantId: Schema.String,
-    }),
-  ),
-});
-export const captureAuthority = (
-  projectId: string,
-  policyId: string,
-  instances: readonly string[],
-) =>
-  Effect.gen(function* () {
-    const policy = yield* resource("policy", policyId);
-    const policyGrantId = yield* activeGrant(projectId, "policy", policyId);
-    if (policy.state !== "enabled" || policyGrantId === undefined)
-      return yield* new DomainError({ code: "policy_not_allowed" });
-    const steps = [];
-    for (const instanceId of instances) {
-      const authority = yield* instanceAuthority(projectId, instanceId);
-      if (authority !== undefined)
-        steps.push({
-          instanceId,
-          accountEpoch: authority.account.epoch,
-          instanceEpoch: authority.instance.epoch,
-          grantId: authority.grantId,
-        });
-    }
-    return { policyGrantId, policyEpoch: policy.epoch, steps };
-  });
-export const intentRuntimeAuthority = (intentId: string) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    return (yield* rows(
-      Schema.Struct({ authority: Authority }),
-      sql`SELECT authority FROM otp_router.send_intents WHERE id = ${intentId}`,
-    ))[0]?.authority;
-  });

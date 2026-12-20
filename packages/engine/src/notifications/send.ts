@@ -4,14 +4,12 @@ import { Data, Effect, Schema } from "effect";
 import type { RuntimeConfiguration } from "../config/config.js";
 import { rows } from "../database/query.js";
 import { databaseTime, transaction } from "../database/transaction.js";
-import { enqueueNotification } from "../queue/jobs.js";
+import { enqueueNotification, enqueueNotifications } from "../queue/jobs.js";
 
 const attemptLimit = 12;
-export class NotificationTransportError extends Data.TaggedError(
-  "NotificationTransportError",
-)<{}> {}
+class NotificationTransportError extends Data.TaggedError("NotificationTransportError")<{}> {}
 const Claimed = Schema.Struct({ body: Schema.String, attempts: Schema.Int });
-export const signingHeaders = (secret: string, eventId: string, body: string, time: Date) => ({
+const signingHeaders = (secret: string, eventId: string, body: string, time: Date) => ({
   "content-type": "application/json",
   "webhook-id": eventId,
   "webhook-timestamp": String(Math.floor(time.getTime() / 1000)),
@@ -93,7 +91,9 @@ export const recoverNotifications = transaction(
       Schema.Struct({ event_id: Schema.String }),
       sql`SELECT event_id FROM otp_router.notifications WHERE (state = 'pending' AND next_attempt_at <= otp_router.now()) OR (state = 'delivering' AND lease_until <= otp_router.now()) ORDER BY next_attempt_at LIMIT 1000`,
     );
-    for (const row of due) yield* enqueueNotification(row.event_id, yield* databaseTime);
+    if (due.length === 0) return;
+    const occurredAt = yield* databaseTime;
+    yield* enqueueNotifications(due.map((row) => ({ id: row.event_id, occurredAt })));
   }),
 );
 export const replayNotification = (id: string) =>

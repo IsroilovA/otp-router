@@ -16,9 +16,7 @@ export const transaction = <A, E, R>(body: Effect.Effect<A, E, R>) =>
     return yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          yield* sql`SET LOCAL lock_timeout = '2000ms'`;
-          yield* sql`SET LOCAL statement_timeout = '5000ms'`;
-          yield* sql`SET LOCAL TIME ZONE 'UTC'`;
+          yield* sql`SELECT set_config('lock_timeout','2000ms',true),set_config('statement_timeout','5000ms',true),set_config('TimeZone','UTC',true)`;
           return yield* body;
         }),
       )

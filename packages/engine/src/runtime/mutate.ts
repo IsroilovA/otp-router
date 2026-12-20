@@ -6,6 +6,7 @@ import { assertCapabilities } from "../config/deployment.js";
 import { canonical, Digest, digest, equalDigest } from "../crypto.js";
 import { rows } from "../database/query.js";
 import { transaction } from "../database/transaction.js";
+import { decodeRequest } from "../requests/input.js";
 import { DomainError } from "../errors.js";
 import { scoped } from "../projects/permissions.js";
 import { findProject, lockProject } from "../projects/store.js";
@@ -17,7 +18,7 @@ import {
 } from "./contracts.js";
 import { insertResource, saveConfiguration, resourceTable } from "./persistence.js";
 import { encryptAccountSecret } from "./providers.js";
-import { publicResource, type ResourceRecord, resource } from "./store.js";
+import { isRetired, publicResource, type ResourceRecord, resource } from "./store.js";
 import {
   invalidRuntime,
   updatedData,
@@ -26,7 +27,7 @@ import {
   validateJson,
 } from "./validation.js";
 
-export const runtimeScoped = (
+const runtimeScoped = (
   permissions: RuntimeConfiguration["settings"]["administration"]["administrators"][string],
   id: string,
 ) =>
@@ -61,7 +62,7 @@ const updateResource = (
   before: ResourceRecord,
 ) =>
   Effect.gen(function* () {
-    if (before.state === "retired") return yield* invalidRuntime();
+    if (isRetired(before)) return yield* invalidRuntime();
     const updated = yield* updatedData(before, command);
     yield* validateData(config, updated);
     const data =
@@ -87,8 +88,8 @@ const transitionResource = (
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    if (before.state === command.state) return false;
-    if (before.state === "retired") return yield* invalidRuntime();
+    if ("state" in before && before.state === command.state) return false;
+    if (isRetired(before)) return yield* invalidRuntime();
     if (command.state === "enabled") yield* validateEnable(config, before);
     yield* sql`UPDATE ${sql(resourceTable(command.kind))} SET state = ${command.state}, epoch = epoch + ${command.state === "enabled" ? 0 : 1} WHERE id = ${before.id}`;
     return true;
@@ -100,8 +101,7 @@ const rotateSecret = (
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    if (before.data.kind !== "account" || before.state === "retired")
-      return yield* invalidRuntime();
+    if (before.data.kind !== "account" || isRetired(before)) return yield* invalidRuntime();
     const adapter = config.adapters.get(before.data.adapterId);
     if (adapter === undefined) return yield* invalidRuntime();
     yield* validateJson(
@@ -129,7 +129,7 @@ const revokeSecret = (
       sql`UPDATE otp_router.account_secret_versions SET revoked = true WHERE account_id = ${before.id} AND id = ${command.versionId} AND purpose = 'callback' AND NOT revoked RETURNING id`,
     );
     if (changed.length === 0) return false;
-    if (before.callback_version === command.versionId)
+    if ("callback_version" in before && before.callback_version === command.versionId)
       yield* sql`DELETE FROM otp_router.account_current_secrets WHERE account_id = ${before.id} AND purpose = 'callback' AND version_id = ${command.versionId}`;
     return true;
   });
@@ -154,10 +154,10 @@ const changeAssignment = (
     yield* findProject(command.projectId);
     const grant = (yield* rows(
       Schema.Struct({ id: Schema.String }),
-      sql`SELECT id FROM otp_router.runtime_grants WHERE project_id = ${command.projectId} AND kind = ${before.kind} AND resource_id = ${before.id} AND revoked_at IS NULL`,
+      sql`SELECT id FROM otp_router.runtime_grants WHERE project_id = ${command.projectId} AND kind = ${command.kind} AND resource_id = ${before.id} AND revoked_at IS NULL`,
     ))[0];
     if (command.action === "grant") {
-      if (before.state === "retired") return yield* invalidRuntime();
+      if (isRetired(before)) return yield* invalidRuntime();
       if (grant !== undefined) return false;
       yield* sql`INSERT INTO otp_router.runtime_grants(id,project_id,${sql(`${command.kind}_id`)}) VALUES (${randomUUID()},${command.projectId},${before.id})`;
     } else {
@@ -198,9 +198,7 @@ const changeResource = (
   });
 export const mutateRuntime = (config: RuntimeConfiguration, input: typeof RuntimeRequest.Type) =>
   Effect.gen(function* () {
-    const { actorId, key, command } = yield* Schema.decodeEffect(RuntimeRequest)(input, {
-      onExcessProperty: "error",
-    }).pipe(Effect.mapError(invalidRuntime));
+    const { actorId, key, command } = yield* decodeRequest(RuntimeRequest, input);
     const permissions = yield* authorizeRuntime(
       config,
       actorId,
@@ -268,14 +266,10 @@ export const mutateRuntime = (config: RuntimeConfiguration, input: typeof Runtim
           if (changed)
             yield* sql`UPDATE ${sql(resourceTable(kind))} SET revision = revision + 1 WHERE id = ${command.id}`;
         }
-        if (changed) {
-          const current = yield* resource(kind, command.id);
+        const current = yield* resource(kind, command.id);
+        if (changed)
           yield* sql`INSERT INTO otp_router.runtime_events(id,actor_id,action,kind,resource_id,revision,project_id) VALUES (${randomUUID()},${actorId},${command.action},${kind},${command.id},${current.revision},${projectId})`;
-        }
-        const response = {
-          body: publicResource(yield* resource(kind, command.id)),
-          replayed: false,
-        };
+        const response = { body: publicResource(current), replayed: false };
         yield* sql`INSERT INTO otp_router.runtime_receipts(actor_id,key,fingerprint,response) VALUES (${actorId},${key},${JSON.stringify(fingerprint)}::jsonb,${JSON.stringify(response)}::jsonb)`;
         return response;
       }),

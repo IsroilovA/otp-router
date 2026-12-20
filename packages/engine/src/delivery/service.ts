@@ -6,7 +6,6 @@ import type { PgClient } from "@effect/sql-pg";
 import { Effect, Layer, Schema } from "effect";
 import type { SqlClient } from "effect/sql";
 import { RouterConfig } from "../config/runtime.js";
-import { databaseTime } from "../database/transaction.js";
 import { DomainError, type ErrorCode } from "../errors.js";
 import type { Queue } from "../queue/client.js";
 import {
@@ -16,24 +15,21 @@ import {
   SubmitRequest,
   DeliverRequest,
   CloseRequest,
-  type OperationResult,
+  OperationResult,
   type Snapshot,
 } from "./contracts.js";
 import type { DeliveryOwner } from "./owner.js";
 import { domainTransaction, deliveryTransaction } from "./transaction.js";
 import { prepareRoute, normalizePhone } from "./prepare.js";
 import { admitOperation, attachCode } from "./lifecycle.js";
-import {
-  findProjectOperation,
-  findOperation,
-  expire,
-  requireExternal,
-  terminate,
-} from "./store.js";
+import { lockOperation, terminate } from "./store.js";
+import { findReference } from "./read.js";
+import type { LockedOperation } from "./work.js";
 import { snapshot } from "./publication.js";
-import { identity, replay, save } from "./idempotency.js";
+import { decodeRequest } from "../requests/input.js";
+import { replay, requestIdentity, saveResult } from "../requests/idempotency.js";
+import { withSubjectSnapshot } from "../requests/refusal.js";
 import { requestSend } from "./actions.js";
-import { withOperationSnapshot } from "./refusal.js";
 import { requestedForecast } from "./snapshot.js";
 import type { RuntimeConfiguration } from "../config/config.js";
 
@@ -43,48 +39,44 @@ const prepare = (
   code?: string,
 ) =>
   Effect.gen(function* () {
+    const { crypto } = config.settings;
     const phone = yield* normalizePhone(request.input.recipient.phoneNumber);
     const input = { ...request.input, recipient: { type: "phone" as const, phoneNumber: phone } };
-    const id = identity(config.settings.crypto, code === undefined ? "prepare" : "create", request);
-    const previous = yield* domainTransaction(
-      config,
-      Effect.gen(function* () {
-        const access = yield* requireAccess(request.projectId, request.principalId);
-        const existing = yield* replay(config.settings.crypto, id, input, code);
-        if (existing === undefined) yield* requireActiveProject(access.project);
-        return existing;
-      }),
-    );
+    const identity = requestIdentity(crypto, "external", {
+      ...request,
+      input,
+      action: code === undefined ? "prepare" : "create",
+      code,
+    });
+    // Route preparation calls selectors and adapters outside any transaction, so admission
+    // repeats this check under its own locks.
+    const admit = Effect.gen(function* () {
+      const access = yield* requireAccess(request.projectId, request.principalId);
+      const previous = yield* replay(crypto, identity, OperationResult);
+      if (previous === undefined) yield* requireActiveProject(access.project);
+      return { grantId: access.grantId, previous };
+    });
+    const { previous } = yield* domainTransaction(config, admit);
     if (previous !== undefined) return previous;
     const route = yield* prepareRoute(config, input, request.projectId);
     return yield* deliveryTransaction(
       config,
       Effect.gen(function* () {
-        const access = yield* requireAccess(request.projectId, request.principalId);
-        const existing = yield* replay(config.settings.crypto, id, input, code);
-        if (existing !== undefined) return existing;
-        yield* requireActiveProject(access.project);
-        const operation = yield* admitOperation(config, input, {
-          ...route,
+        const { grantId, previous } = yield* admit;
+        if (previous !== undefined) return previous;
+        const locked = yield* admitOperation(config, input, {
+          route,
           projectId: request.projectId,
           owner: "external",
+          expiresAt: () => new Date(input.expiresAt),
         });
-        const attached =
-          code === undefined
-            ? operation
-            : yield* attachCode(config, operation, code, request.principalId);
-        const time = yield* databaseTime;
+        if (code !== undefined) yield* attachCode(config, locked, code, grantId);
         const response: OperationResult = {
           outcome: code === undefined ? "prepared" : "created",
-          body: yield* snapshot(config, attached, time),
+          body: yield* snapshot(config, locked),
           replayed: false,
         };
-        return yield* save(config.settings.crypto, id, input, {
-          response,
-          active: true,
-          time,
-          ...(code === undefined ? {} : { code }),
-        });
+        return yield* saveResult(crypto, identity, locked, response);
       }),
     );
   });
@@ -93,7 +85,7 @@ type Mutation =
   | { readonly action: "deliver"; readonly request: typeof DeliverRequest.Type }
   | { readonly action: "close"; readonly request: typeof CloseRequest.Type };
 
-const requestedAction = (command: Mutation) => (actions: Snapshot["actions"]) => {
+const requestedAction = (command: Mutation, actions: Snapshot["actions"]) => {
   switch (command.action) {
     case "submit":
       return actions.submitCode;
@@ -103,70 +95,81 @@ const requestedAction = (command: Mutation) => (actions: Snapshot["actions"]) =>
       return actions.close;
   }
 };
+const apply = (
+  config: RuntimeConfiguration,
+  locked: LockedOperation,
+  command: Mutation,
+  principalGrantId: string,
+) =>
+  Effect.gen(function* () {
+    switch (command.action) {
+      case "submit": {
+        const { state } = locked.operation;
+        yield* attachCode(config, locked, command.request.input.code, principalGrantId);
+        // Submitting the same code again queues nothing.
+        return state === "active" ? "completed" : "delivery_queued";
+      }
+      case "deliver":
+        yield* requestSend(config, locked, command.request.input, principalGrantId);
+        return "delivery_queued";
+      case "close":
+        yield* terminate(locked, "closed");
+        return "completed";
+    }
+  });
 const mutate = (config: RuntimeConfiguration, command: Mutation) =>
   domainTransaction(
     config,
     Effect.gen(function* () {
+      const { crypto } = config.settings;
       const { request, action } = command;
       const access = yield* requireAccess(request.projectId, request.principalId);
-      const code = command.action === "submit" ? command.request.input.code : undefined;
-      const input = command.action === "submit" ? {} : request.input;
-      const id = identity(config.settings.crypto, action, request);
+      const identity = requestIdentity(crypto, "external", {
+        ...request,
+        action,
+        target: request.operationId,
+        ...(command.action === "submit" ? { input: {}, code: command.request.input.code } : {}),
+      });
       // The receipt identity includes the project and remains valid after history cleanup.
-      const previous = yield* replay(config.settings.crypto, id, input, code);
       // Existing results have no new send effects, including after terminal fingerprint erasure.
+      const previous = yield* replay(crypto, identity, OperationResult);
       if (previous !== undefined) return previous;
       if (action !== "close") yield* requireActiveProject(access.project);
-      const initial = yield* findProjectOperation(request.projectId, request.operationId);
-      yield* requireExternal(initial);
+      const reference = yield* findReference(request.projectId, request.operationId);
+      if (reference.owner !== "external")
+        return yield* new DomainError({ code: "managed_operation" });
       return yield* Effect.gen(function* () {
-        if (action === "deliver") yield* lockQuotas([admissionLimit(initial.recipient_token)]);
-        const locked = yield* findOperation(request.operationId, true);
-        const time = yield* databaseTime;
-        const operation = yield* expire(locked, time);
-        switch (command.action) {
-          case "submit":
-            yield* attachCode(config, operation, command.request.input.code, request.principalId);
-            break;
-          case "deliver":
-            yield* requestSend(config, operation, command.request.input, {
-              time,
-              principalId: request.principalId,
-            });
-            break;
-          case "close":
-            if (operation.state !== "closed" && operation.state !== "expired")
-              yield* terminate(operation, "closed", time);
-            break;
-        }
-        const current = yield* findOperation(operation.id);
+        if (action === "deliver") yield* lockQuotas([admissionLimit(reference.recipient_token)]);
+        const locked = yield* lockOperation(reference.id);
+        const outcome = yield* apply(config, locked, command, access.grantId);
         const response: OperationResult = {
-          outcome:
-            action === "close" || (action === "submit" && operation.state === "active")
-              ? "completed"
-              : "delivery_queued",
-          body: yield* snapshot(config, current, time),
+          outcome,
+          body: yield* snapshot(config, locked),
           replayed: false,
         };
-        return yield* save(config.settings.crypto, id, input, {
-          response,
-          active: current.state === "active" || current.state === "prepared",
-          time,
-          ...(code === undefined ? {} : { code }),
-        });
-      }).pipe(withOperationSnapshot(config, initial.id, requestedAction(command)));
+        return yield* saveResult(crypto, identity, locked, response);
+      }).pipe(
+        withSubjectSnapshot({
+          operationId: reference.id,
+          snapshot: (locked) => snapshot(config, locked),
+          requested: ({ actions }) => requestedAction(command, actions),
+        }),
+      );
     }),
   );
-export const deliveryStatus = (config: RuntimeConfiguration, id: string) =>
+const status = (
+  config: RuntimeConfiguration,
+  request: { readonly projectId: string; readonly principalId: string; readonly id: string },
+) =>
   domainTransaction(
     config,
     Effect.gen(function* () {
-      const locked = yield* findOperation(id, true);
-      const time = yield* databaseTime;
-      const operation = yield* expire(locked, time);
+      yield* requireAccess(request.projectId, request.principalId);
+      const reference = yield* findReference(request.projectId, request.id);
+      const locked = yield* lockOperation(reference.id);
       return {
         outcome: "completed",
-        body: yield* snapshot(config, operation, time),
+        body: yield* snapshot(config, locked),
         replayed: false,
       } satisfies OperationResult;
     }),
@@ -187,21 +190,19 @@ export const DeliveryLive = Layer.effect(
       >,
       requestId?: string,
     ) => observeOperation(operation, effect.pipe(Effect.provide(context)), requestId);
-    const validate = <S extends Schema.Top>(schema: S, value: S["Type"]) =>
-      Schema.decodeUnknownEffect(schema)(value, { onExcessProperty: "error" }).pipe(
-        Effect.mapError(() => new DomainError({ code: "invalid_request" })),
-      );
     return {
       prepare: (request) =>
         run(
           "delivery.prepare",
-          validate(PrepareRequest, request).pipe(Effect.flatMap((value) => prepare(config, value))),
+          decodeRequest(PrepareRequest, request).pipe(
+            Effect.flatMap((value) => prepare(config, value)),
+          ),
           request.requestId,
         ),
       create: (request) =>
         run(
           "delivery.create",
-          validate(CreateRequest, request).pipe(
+          decodeRequest(CreateRequest, request).pipe(
             Effect.flatMap((value) => {
               const { code, ...input } = value.input;
               return prepare(config, { ...value, input }, code);
@@ -212,7 +213,7 @@ export const DeliveryLive = Layer.effect(
       submitCode: (request) =>
         run(
           "delivery.submitCode",
-          validate(SubmitRequest, request).pipe(
+          decodeRequest(SubmitRequest, request).pipe(
             Effect.flatMap((value) => mutate(config, { action: "submit", request: value })),
           ),
           request.requestId,
@@ -220,7 +221,7 @@ export const DeliveryLive = Layer.effect(
       deliver: (request) =>
         run(
           "delivery.deliver",
-          validate(DeliverRequest, request).pipe(
+          decodeRequest(DeliverRequest, request).pipe(
             Effect.flatMap((value) => mutate(config, { action: "deliver", request: value })),
           ),
           request.requestId,
@@ -228,7 +229,7 @@ export const DeliveryLive = Layer.effect(
       close: (request) =>
         run(
           "delivery.close",
-          validate(CloseRequest, request).pipe(
+          decodeRequest(CloseRequest, request).pipe(
             Effect.flatMap((value) => mutate(config, { action: "close", request: value })),
           ),
           request.requestId,
@@ -236,16 +237,8 @@ export const DeliveryLive = Layer.effect(
       status: (projectId, id, principalId) =>
         run(
           "delivery.status",
-          validate(Schema.String, id).pipe(
-            Effect.flatMap((value) =>
-              domainTransaction(
-                config,
-                requireAccess(projectId, principalId).pipe(
-                  Effect.andThen(findProjectOperation(projectId, value)),
-                  Effect.andThen(deliveryStatus(config, value)),
-                ),
-              ),
-            ),
+          decodeRequest(Schema.String, id).pipe(
+            Effect.flatMap((value) => status(config, { projectId, principalId, id: value })),
           ),
         ),
     };

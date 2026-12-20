@@ -1,4 +1,6 @@
 import { InstanceSettings, Policy } from "../runtime/contracts.js";
+import { Authority } from "../runtime/route.js";
+import { AttemptSnapshot } from "./history-contracts.js";
 import { Schema } from "effect";
 import { Ciphertext, Digest } from "../crypto.js";
 import { Snapshot } from "./contracts.js";
@@ -35,15 +37,21 @@ export const PolicySnapshot = Schema.Struct({
   policyRevision: Schema.Int,
   policy: Policy,
   authorizationRequired: Schema.Boolean,
-  maxSends: Schema.Int,
-  resendCooldownSeconds: Schema.Int,
-  manualSelectionEnabled: Schema.Boolean,
   providers: Schema.Array(SavedProvider).pipe(Schema.check(Schema.isMinLength(1))),
 });
 export type PolicySnapshot = typeof PolicySnapshot.Type;
 export const Attempt = Schema.Struct({
+  id: Schema.String,
+  operation_id: Schema.String,
+  intent_id: Schema.String,
+  route_position: Schema.Int,
+  routing_revision: Schema.Int,
+  reason: Schema.Literals(["initial", "fallback", "resend", "select"]),
+  created_at: Schema.Date,
   revision: Schema.Int,
-  dispatch_deadline: Schema.Date,
+  public_snapshot: Schema.NullOr(AttemptSnapshot),
+  evidence_count: Schema.Int,
+  credential_version_id: Schema.NullOr(Schema.String),
   authorization_state: Schema.Literals([
     "not_required",
     "pending",
@@ -58,14 +66,6 @@ export const Attempt = Schema.Struct({
   approved_at: Schema.NullOr(Schema.Date),
   approval_expires_at: Schema.NullOr(Schema.Date),
   invocation: Schema.Literals(["not_started", "committed", "not_invoked"]),
-  id: Schema.String,
-  operation_id: Schema.String,
-  intent_id: Schema.String,
-  provider_instance_id: Schema.String,
-  route_position: Schema.Int,
-  routing_revision: Schema.Int,
-  reason: Schema.Literals(["initial", "fallback", "resend", "select"]),
-  created_at: Schema.Date,
   state: AttemptState,
   committed_at: Schema.NullOr(Schema.Date),
   recovery_at: Schema.NullOr(Schema.Date),
@@ -74,6 +74,13 @@ export const Attempt = Schema.Struct({
   diagnostic_code: Schema.NullOr(Schema.String),
 });
 export type Attempt = typeof Attempt.Type;
+export const Intent = Schema.Struct({
+  id: Schema.String,
+  project_send_epoch: Schema.Int,
+  principal_active: Schema.Boolean,
+  authority: Authority,
+});
+export type Intent = typeof Intent.Type;
 export const Operation = Schema.Struct({
   project_id: Schema.String,
   integration_reference: Schema.NullOr(IntegrationReference),
@@ -89,7 +96,6 @@ export const Operation = Schema.Struct({
   expires_at: Schema.Date,
   terminal_at: Schema.NullOr(Schema.Date),
   history_updated_at: Schema.Date,
-  send_count: Schema.Int,
   public_revision: Schema.Int,
   public_snapshot: Schema.NullOr(Snapshot),
   processing_started: Schema.Boolean,

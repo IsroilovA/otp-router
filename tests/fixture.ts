@@ -34,7 +34,6 @@ import { type RuntimeConfiguration } from "../packages/engine/src/config/config.
 import { makeDatabaseLayer } from "../packages/engine/src/database/client.js";
 import { DatabaseBaselineLive } from "../packages/engine/src/database/baseline.js";
 import { Queue, makeQueueLayer } from "../packages/engine/src/queue/client.js";
-import { initializeQueues } from "../packages/engine/src/queue/jobs.js";
 
 interface CommandResult {
   readonly stdout: string;
@@ -209,7 +208,7 @@ export const startRuntime = async (
       ).pipe(Effect.provideService(Scope.Scope, scope)),
     );
     await Effect.runPromise(Effect.promise(() => queue.start()).pipe(Effect.uninterruptible));
-    await Effect.runPromise(initializeQueues.pipe(Effect.provideService(Queue, queueService)));
+    await Effect.runPromise(queueService.initialize);
     const runtimeConfiguration = await Effect.runPromise(
       loadFixtureConfiguration(configuration).pipe(Effect.provideService(Scope.Scope, scope)),
     );
@@ -298,7 +297,7 @@ export const startRuntime = async (
       await queue.deleteAllJobs();
       await run(
         sql.unsafe(
-          "TRUNCATE TABLE otp_router.provider_accounts, otp_router.provider_instances, otp_router.routing_policies, otp_router.allowance_scopes, otp_router.account_secret_versions, otp_router.runtime_receipts, otp_router.runtime_events, otp_router.projects, otp_router.project_principal_grants, otp_router.admin_request_receipts, otp_router.project_admin_events, otp_router.project_send_blocks, otp_router.notifications, otp_router.events, otp_router.callback_inbox, otp_router.provider_correlations, otp_router.provider_restrictions, otp_router.delivery_attempts, otp_router.challenge_secrets, otp_router.request_receipts, otp_router.quota_events, otp_router.challenges, otp_router.delivery_secrets, otp_router.delivery_operations CASCADE",
+          "TRUNCATE TABLE otp_router.provider_accounts, otp_router.provider_instances, otp_router.routing_policies, otp_router.allowance_scopes, otp_router.account_secret_versions, otp_router.runtime_receipts, otp_router.runtime_events, otp_router.projects, otp_router.project_principal_grants, otp_router.admin_request_receipts, otp_router.project_admin_events, otp_router.project_send_blocks, otp_router.notifications, otp_router.events, otp_router.callback_inbox, otp_router.provider_correlations, otp_router.provider_restrictions, otp_router.delivery_attempts, otp_router.challenge_secrets, otp_router.request_receipts, otp_router.quota_usage, otp_router.challenges, otp_router.delivery_secrets, otp_router.delivery_operations CASCADE",
         ),
       );
       await seed();
@@ -335,5 +334,5 @@ export const challengeIdFrom = (result: OperationResult): string => {
 // Advance the persisted admission clock when a test advances a user-send cooldown.
 export const ageAdmission = (runtime: IntegrationRuntime) =>
   runtime.run(
-    runtime.pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+    runtime.pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
   );

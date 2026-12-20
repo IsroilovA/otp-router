@@ -19,14 +19,17 @@ import {
   type ProviderSendInput,
 } from "@otp-router/engine/providers";
 import { authorizeAttempt } from "../packages/engine/src/delivery/authorization.js";
-import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import {
+  dispatch,
+  dispatchGate,
+  reserveDispatch,
+} from "../packages/engine/src/delivery/dispatch.js";
 import { ingestEvents } from "../packages/engine/src/delivery/callbacks.js";
 import { cleanup } from "../packages/engine/src/maintenance.js";
 import { recoverDispatches } from "../packages/engine/src/delivery/recovery.js";
 import { DeliveryJob, deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { rows } from "../packages/engine/src/database/query.js";
-import { makeWebHandler } from "../apps/server/src/http/transport.js";
-import { WebhookError } from "../apps/server/src/http/callbacks/contracts.js";
+import { testWebHandler } from "./http.js";
 import {
   startPostgres,
   startRuntime,
@@ -496,22 +499,12 @@ describe("project isolation and authorization", () => {
       }),
     );
     const keyValue = "service-principal-secret-with-at-least-32-bytes";
-    const web = makeWebHandler(
+    const web = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [keyValue] }],
       },
-      {
-        projects: app().projects,
-        runtime: app().runtime,
-        router: app().router,
-        delivery: app().delivery,
-        history: app().history,
-        webhooks: {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        },
-      },
+      app(),
     );
     try {
       const denied = await web.handler(
@@ -672,8 +665,7 @@ describe("project isolation and authorization", () => {
   it("never repeats a committed dispatch after a crash, even with durable approval", async () => {
     await create();
     const work = await job();
-    await app().run(authorizeAttempt(app().configuration, work));
-    await app().run(dispatchGate(app().configuration, work));
+    await app().run(reserveDispatch(app().configuration, work));
     await app().run(
       app()
         .pg`UPDATE otp_router.delivery_attempts SET committed_at = LEAST(committed_at,clock_timestamp() - interval '2 seconds'), recovery_at = clock_timestamp() - interval '1 second' WHERE id = ${work.attemptId}`,
@@ -694,7 +686,10 @@ describe("project isolation and authorization", () => {
   it("invalidates an older approval when another attempt receives a project-wide denial", async () => {
     await create();
     const approved = await job();
-    await app().run(authorizeAttempt(app().configuration, approved));
+    // Stop after the approval commits, as a worker crash before reservation would.
+    const gate = await app().run(dispatchGate(app().configuration, approved));
+    if (gate._tag !== "Authorize") throw new Error("Expected an authorization claim");
+    expect(await app().run(authorizeAttempt(app().configuration, gate.claim))).toBe(true);
     await create("alpha", "+998901234568");
     mode = "deny";
     await app().run(dispatch(app().configuration, await job()));
@@ -975,7 +970,7 @@ it("atomically enforces a project's final send allowance while another project r
     const usage = await limited.run(
       rows(
         Schema.Struct({ identity: Schema.String, count: Schema.Int }),
-        limited.pg`SELECT 'project:' || scope_id AS identity,count(*)::int AS count FROM otp_router.quota_allocations WHERE kind = 'send' AND scope = 'project' AND scope_id IN ('alpha','beta') GROUP BY scope_id ORDER BY scope_id`,
+        limited.pg`SELECT 'project:' || scope_id AS identity,count(*)::int AS count FROM otp_router.quota_usage WHERE kind = 'send' AND scope = 'project' AND scope_id IN ('alpha','beta') GROUP BY scope_id ORDER BY scope_id`,
       ),
     );
     expect(usage).toEqual([
@@ -1127,8 +1122,7 @@ it("paginates retained operations and attempts after unrelated event cleanup", a
 it("ignores duplicate authorization wakeups until the dispatch recovery deadline", async () => {
   await create();
   const work = await job();
-  await app().run(authorizeAttempt(app().configuration, work));
-  expect(await app().run(dispatchGate(app().configuration, work))).toBeDefined();
+  expect(await app().run(reserveDispatch(app().configuration, work))).toBeDefined();
   const before = await Effect.runPromise(app().history.attempt("alpha", work.attemptId, "backend"));
   expect(before.state).toBe("dispatching");
   await app().run(dispatch(app().configuration, work));
@@ -1406,13 +1400,11 @@ it("retains scoped send usage after history deletion and releases it only after 
     expect(
       await h.run(
         rows(
-          Schema.Struct({ facts: Schema.Int, allocations: Schema.Int }),
-          h.pg`
-      SELECT (SELECT count(*)::int FROM otp_router.quota_events WHERE event_id = ${work.attemptId} AND kind = 'send') AS facts,
-        (SELECT count(*)::int FROM otp_router.quota_allocations WHERE event_id = ${work.attemptId} AND kind = 'send') AS allocations`,
+          Schema.Struct({ scope: Schema.String }),
+          h.pg`SELECT scope FROM otp_router.quota_usage WHERE event_id = ${work.attemptId} AND kind = 'send' ORDER BY scope`,
         ),
       ),
-    ).toEqual([{ facts: 1, allocations: 6 }]);
+    ).toEqual(["deployment", "project", "recipient", "shared"].map((scope) => ({ scope })));
     await Effect.runPromise(h.delivery.create(request("alpha", input("+998901234568"))));
     const blocked = await job();
     await h.run(dispatch(h.configuration, blocked));
@@ -1425,14 +1417,14 @@ it("retains scoped send usage after history deletion and releases it only after 
       diagnosticCode: "rate_limited",
     });
     await h.run(
-      h.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE event_id = ${work.attemptId} AND kind = 'send'`,
+      h.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE event_id = ${work.attemptId} AND kind = 'send'`,
     );
     await h.run(cleanup(h.configuration));
     expect(
       await h.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          h.pg`SELECT count(*)::int AS count FROM otp_router.quota_allocations WHERE event_id = ${work.attemptId} AND kind = 'send'`,
+          h.pg`SELECT count(*)::int AS count FROM otp_router.quota_usage WHERE event_id = ${work.attemptId} AND kind = 'send'`,
         ),
       ),
     ).toEqual([{ count: 0 }]);
@@ -1535,6 +1527,83 @@ it("captures authorization at preparation and applies changed limits at dispatch
     diagnosticCode: "rate_limited",
     authorization: { state: "not_required" },
   });
+});
+
+it("never sends on an approval that lapses before reservation", async () => {
+  await create();
+  const work = await job();
+  const gate = await app().run(dispatchGate(app().configuration, work));
+  if (gate._tag !== "Authorize") throw new Error("Expected an authorization claim");
+  expect(await app().run(authorizeAttempt(app().configuration, gate.claim))).toBe(true);
+  await app().run(
+    app()
+      .pg`UPDATE otp_router.delivery_attempts SET approval_expires_at = clock_timestamp() - interval '1 millisecond' WHERE id = ${work.attemptId}`,
+  );
+  await app().run(dispatch(app().configuration, work));
+  expect(sent).toHaveLength(0);
+  expect(requests).toHaveLength(1);
+  expect(
+    await Effect.runPromise(app().history.attempt("alpha", work.attemptId, "backend")),
+  ).toMatchObject({
+    state: "suppressed",
+    invocation: "not_invoked",
+    diagnosticCode: "approval_unused",
+  });
+});
+
+it("expires a pending authorization at the dispatch deadline without asking again", async () => {
+  const created = await create();
+  const work = await job();
+  mode = "unavailable";
+  await app().run(dispatch(app().configuration, work));
+  await makeRetryDue(work.attemptId);
+  // The operation is still open, but no longer leaves room for a send.
+  await app().run(
+    app()
+      .pg`UPDATE otp_router.delivery_operations SET expires_at = clock_timestamp() + interval '1 second' WHERE id = ${created.body.operationId}`,
+  );
+  mode = "approve";
+  await app().run(dispatch(app().configuration, work));
+  expect(requests).toHaveLength(1);
+  expect(sent).toHaveLength(0);
+  expect(
+    await Effect.runPromise(app().history.attempt("alpha", work.attemptId, "backend")),
+  ).toMatchObject({
+    state: "suppressed",
+    invocation: "not_invoked",
+    diagnosticCode: "authorization_expired",
+    authorization: { state: "expired" },
+  });
+});
+
+it("resumes a send that needs no authorization when its project block ends", async () => {
+  const before = await Effect.runPromise(app().projects.get("admin", "alpha"));
+  await Effect.runPromise(
+    app().projects.mutate({
+      actorId: "admin",
+      key: randomUUID(),
+      command: {
+        action: "update",
+        projectId: "alpha",
+        expectedRevision: before.revision,
+        settings: { ...before.settings, authorizationRequired: false },
+      },
+    }),
+  );
+  await create();
+  const work = await job();
+  await app().run(
+    app()
+      .pg`INSERT INTO otp_router.project_send_blocks(project_id,blocked_until) VALUES ('alpha',clock_timestamp() + interval '1 second')`,
+  );
+  await app().run(dispatch(app().configuration, work));
+  expect(sent).toHaveLength(0);
+  // Nothing but the wakeup queued by the blocked dispatch can resume this attempt.
+  await expect
+    .poll(async () => (await app().queue.fetch(deliveryQueue))[0]?.data, { timeout: 5000 })
+    .toEqual(work);
+  await app().run(dispatch(app().configuration, work));
+  expect(sent).toHaveLength(1);
 });
 
 it("invalidates queued sends even when the operation requires no external authorization", async () => {

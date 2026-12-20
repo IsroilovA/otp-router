@@ -1,14 +1,12 @@
 import { DeliveryOwner } from "./owner.js";
-import { suppressPendingAttempts } from "./attempts.js";
-import { changed } from "./changes.js";
 import { SqlClient } from "effect/sql";
 import { Effect } from "effect";
 import { single } from "../database/query.js";
 import { type Operation, Secrets } from "./records.js";
 import { DomainError } from "../errors.js";
+import { acquireOperation, loadOperation } from "./read.js";
+import { suppressPendingAttempts, updateOperation, type LockedOperation } from "./work.js";
 
-export { findOperation, findProjectOperation, findAttempt } from "./read.js";
-import { findOperation } from "./read.js";
 export const findSecrets = (id: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -17,33 +15,36 @@ export const findSecrets = (id: string) =>
       sql`SELECT * FROM otp_router.delivery_secrets WHERE operation_id = ${id}`,
     );
   });
-export const eraseSecrets = (id: string) =>
+export const isOpen = ({ state }: Operation) => state === "prepared" || state === "active";
+/** Close delivery, erase its secrets and end any owning challenge. Repeats change nothing. */
+export const terminate = (locked: LockedOperation, state: "closed" | "expired") =>
   Effect.gen(function* () {
+    const { operation, time } = locked;
+    if (!isOpen(operation)) return locked;
     const sql = yield* SqlClient.SqlClient;
+    updateOperation(locked, {
+      state,
+      terminal_at: time,
+      routing_revision: operation.routing_revision + 1,
+      automatic_stopped: true,
+    });
+    suppressPendingAttempts(locked);
+    locked.stale = true;
     // Provider inputs are already in memory after the gate. No later operation needs this row.
-    yield* sql`DELETE FROM otp_router.delivery_secrets WHERE operation_id = ${id}`;
-    yield* sql`UPDATE otp_router.request_receipts SET code_fingerprint = NULL WHERE operation_id = ${id} AND code_fingerprint IS NOT NULL`;
-    yield* suppressPendingAttempts(id);
+    yield* sql`WITH erased AS (DELETE FROM otp_router.delivery_secrets WHERE operation_id = ${operation.id})
+      UPDATE otp_router.request_receipts SET code_fingerprint = NULL WHERE operation_id = ${operation.id} AND code_fingerprint IS NOT NULL`;
+    if (operation.owner === "challenge") yield* (yield* DeliveryOwner).synchronize(locked);
+    return locked;
   });
-export const terminate = (operation: Operation, state: "closed" | "expired", time: Date) =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`UPDATE otp_router.delivery_operations SET state = ${state}, terminal_at = ${time}, routing_revision = routing_revision + 1, automatic_stopped = true WHERE id = ${operation.id} AND state IN ('prepared','active')`;
-    yield* eraseSecrets(operation.id);
-    const terminal = yield* findOperation(operation.id);
-    if (terminal.owner === "challenge") yield* (yield* DeliveryOwner).synchronize(terminal);
-    yield* changed(operation.id);
-    return terminal;
-  });
-export const expire = (operation: Operation, time: Date) =>
-  (operation.state === "prepared" || operation.state === "active") && time >= operation.expires_at
-    ? terminate(operation, "expired", time)
-    : Effect.succeed(operation);
-export const requireActive = (operation: Operation) =>
+const expire = (locked: LockedOperation) =>
+  isOpen(locked.operation) && locked.time >= locked.operation.expires_at
+    ? terminate(locked, "expired")
+    : Effect.succeed(locked);
+/** Lock the operation under the caller's project lock and apply logical expiry. */
+export const lockOperation = (id: string) => acquireOperation(id).pipe(Effect.flatMap(expire));
+/** As lockOperation, for rows a batch already locked with SKIP LOCKED. */
+export const openOperation = (id: string) => loadOperation(id).pipe(Effect.flatMap(expire));
+export const requireActive = ({ operation }: LockedOperation) =>
   operation.state === "active"
     ? Effect.void
     : Effect.fail(new DomainError({ code: "operation_unavailable" }));
-export const requireExternal = (operation: Operation) =>
-  operation.owner === "external"
-    ? Effect.void
-    : Effect.fail(new DomainError({ code: "managed_operation" }));

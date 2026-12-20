@@ -592,7 +592,7 @@ describe("built process", () => {
         yield* sql.withTransaction(
           Effect.gen(function* () {
             // This test-owned table lock stops reservation INSERTs after eligibility has been checked.
-            yield* sql`LOCK TABLE otp_router.quota_events IN SHARE MODE`;
+            yield* sql`LOCK TABLE otp_router.quota_usage IN SHARE MODE`;
             yield* Deferred.succeed(locked, undefined);
             yield* Deferred.await(release);
           }),
@@ -610,7 +610,7 @@ describe("built process", () => {
         "the reservation waiting to write quota usage",
         async () =>
           (await psql(
-            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO otp_router.quota_events%'",
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO otp_router.quota_usage%'",
           )) === "1",
       );
       workerProcess.child.kill("SIGKILL");
@@ -634,7 +634,7 @@ describe("built process", () => {
     ).toBe("0");
     expect(
       await psql(
-        `SELECT count(*) FROM otp_router.quota_allocations WHERE kind = 'send' AND event_id = '${attemptId}'`,
+        `SELECT count(*) FROM otp_router.quota_usage WHERE kind = 'send' AND event_id = '${attemptId}'`,
       ),
     ).toBe("0");
     await psql(
@@ -661,9 +661,9 @@ describe("built process", () => {
     ).toBe("1");
     expect(
       await psql(
-        `SELECT count(*) FROM otp_router.quota_allocations WHERE kind = 'send' AND event_id = '${attemptId}'`,
+        `SELECT count(*) FROM otp_router.quota_usage WHERE kind = 'send' AND event_id = '${attemptId}'`,
       ),
-    ).toBe("5");
+    ).toBe("3");
   }, 30_000);
 
   it("keeps a committed dispatch uncertain when killed before external transmission", async () => {
@@ -726,9 +726,9 @@ describe("built process", () => {
     ).toBe("1");
     expect(
       await psql(
-        `SELECT count(*) FROM otp_router.quota_allocations WHERE kind = 'send' AND event_id = '${attemptId}'`,
+        `SELECT count(*) FROM otp_router.quota_usage WHERE kind = 'send' AND event_id = '${attemptId}'`,
       ),
-    ).toBe("5");
+    ).toBe("3");
   }, 30_000);
 
   it("does not resend acceptance lost before the outcome transaction commits", async () => {
@@ -826,9 +826,9 @@ describe("built process", () => {
     ).toBe("1");
     expect(
       await psql(
-        `SELECT count(*) FROM otp_router.quota_allocations WHERE kind = 'send' AND event_id = '${attemptId}'`,
+        `SELECT count(*) FROM otp_router.quota_usage WHERE kind = 'send' AND event_id = '${attemptId}'`,
       ),
-    ).toBe("5");
+    ).toBe("3");
   }, 30_000);
 
   it("recovers a discarded creation response and serializes replay across independent API processes", async () => {

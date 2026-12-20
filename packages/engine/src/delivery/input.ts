@@ -12,7 +12,7 @@ export const IntegrationReference = Schema.String.check(
 });
 export const Locale = Schema.String.pipe(Schema.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/)));
 export const Code = Schema.String.pipe(Schema.check(Schema.isPattern(/^[0-9]{6,8}$/)));
-export const Primitive = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]);
+const Primitive = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]);
 export const RoutingContext = Schema.Record(Schema.String, Primitive).pipe(
   Schema.check(Schema.makeFilter((value) => Buffer.byteLength(JSON.stringify(value)) <= 4096)),
 );

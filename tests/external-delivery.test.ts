@@ -1,8 +1,7 @@
 import type { FixtureConfiguration as Configuration } from "./fixture.js";
 import { recoverDispatches } from "../packages/engine/src/delivery/recovery.js";
 import { cleanup } from "../packages/engine/src/maintenance.js";
-import { makeWebHandler } from "../apps/server/src/http/transport.js";
-import { WebhookError } from "../apps/server/src/http/callbacks/contracts.js";
+import { testWebHandler } from "./http.js";
 import { randomUUID } from "node:crypto";
 import { Effect, Layer, Logger, Schema } from "effect";
 import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -14,7 +13,7 @@ import {
 } from "../packages/engine/src/providers/index.js";
 
 import { rows, single } from "../packages/engine/src/database/query.js";
-import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { dispatch, reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { DeliveryJob, deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { DeliveryEvent } from "../packages/engine/src/delivery/contracts.js";
 import { validateStoredKeys } from "../packages/engine/src/database/compatibility.js";
@@ -169,7 +168,7 @@ const counts = () =>
         sends: Schema.Int,
       }),
       app()
-        .pg`SELECT (SELECT count(*)::int FROM otp_router.delivery_attempts) AS attempts,(SELECT count(*)::int FROM otp_router.delivery_secrets) AS secrets,(SELECT count(*)::int FROM otp_router.request_receipts WHERE code_fingerprint IS NOT NULL) AS fingerprints,(SELECT count(*)::int FROM otp_router.quota_allocations WHERE scope='deployment' AND kind='send') AS sends`,
+        .pg`SELECT (SELECT count(*)::int FROM otp_router.delivery_attempts) AS attempts,(SELECT count(*)::int FROM otp_router.delivery_secrets) AS secrets,(SELECT count(*)::int FROM otp_router.request_receipts WHERE code_fingerprint IS NOT NULL) AS fingerprints,(SELECT count(*)::int FROM otp_router.quota_usage WHERE scope='deployment' AND kind='send') AS sends`,
     ),
   );
 const runQueued = async () => {
@@ -435,7 +434,7 @@ describe("independent durable external code delivery", () => {
     );
     await app().run(
       app()
-        .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+        .pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
     );
     await Effect.runPromise(
       app().delivery.deliver({ ...request({ action: "resend" }), operationId }),
@@ -443,7 +442,7 @@ describe("independent durable external code delivery", () => {
     // Simulate queue delay after admission, without changing the immutable send reservations.
     await app().run(
       app()
-        .pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
+        .pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
     );
     await runQueued();
     const admitted = await Effect.runPromise(
@@ -478,7 +477,7 @@ describe("independent durable external code delivery", () => {
       const prepared = (await prepare()).body.operationId;
       await app().run(
         app()
-          .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+          .pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
       );
       const active = (await prepare()).body.operationId;
       await Effect.runPromise(app().delivery.submitCode(submit(active)));
@@ -539,7 +538,7 @@ describe("independent durable external code delivery", () => {
     await runQueued();
     await app().run(
       app()
-        .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+        .pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
     );
     // The cooldown ends before expiry, but too late for the provider's request timeout.
     await app().run(
@@ -674,7 +673,7 @@ describe("independent durable external code delivery", () => {
         await Effect.runPromise(h.router.create(request(managedInput)).pipe(Effect.result)),
       ).toMatchObject({ _tag: "Failure", failure: { code: "rate_limited" } });
       await h.run(
-        h.pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+        h.pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
       );
       const managed = await Effect.runPromise(h.router.create(request(managedInput)));
       if (!("operationId" in managed.body)) throw new Error("Managed snapshot missing");
@@ -712,7 +711,7 @@ describe("independent durable external code delivery", () => {
     const job = jobs[0];
     if (job === undefined) throw new Error("Job missing");
     const payload = Schema.decodeUnknownSync(DeliveryJob)(job.data);
-    const reserved = await app().run(dispatchGate(app().configuration, payload));
+    const reserved = await app().run(reserveDispatch(app().configuration, payload));
     expect(reserved).toBeDefined();
     await close(operationId);
     await app().run(dispatch(app().configuration, payload));
@@ -741,7 +740,7 @@ describe("independent durable external code delivery", () => {
     const job = (await app().queue.fetch(deliveryQueue))[0];
     if (job === undefined) throw new Error("Job missing");
     const payload = Schema.decodeUnknownSync(DeliveryJob)(job.data);
-    await app().run(dispatchGate(app().configuration, payload));
+    await app().run(reserveDispatch(app().configuration, payload));
     await app().queue.deleteJob(deliveryQueue, job.id);
     await app().run(recoverDispatches(app().configuration));
     expect(
@@ -785,22 +784,12 @@ describe("independent durable external code delivery", () => {
   it("authenticates external HTTP endpoints and wires prepare, submit and close", async () => {
     const h = app(),
       apiKey = "external-test-key-with-at-least-thirty-two-bytes";
-    const web = makeWebHandler(
+    const web = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey] }],
       },
-      {
-        projects: h.projects,
-        runtime: h.runtime,
-        router: h.router,
-        delivery: h.delivery,
-        history: h.history,
-        webhooks: {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.void,
-        },
-      },
+      h,
     );
     const post = (path: string, input: object, authorized = true) =>
       web.handler(

@@ -1,6 +1,6 @@
 import { Cause, Context, Data, Effect, Exit, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
-import { PgBoss, type SendOptions } from "pg-boss";
+import { PgBoss, type JobInsert, type SendOptions } from "pg-boss";
 import { makeConsumers } from "./consumers.js";
 import {
   cleanupQueue,
@@ -8,7 +8,6 @@ import {
   expiryQueue,
   notificationQueue,
   QueueOperationError,
-  type DeliveryJob,
   type JobHandler,
   type QueueName,
 } from "./contracts.js";
@@ -17,32 +16,42 @@ export class QueueLifecycleError extends Data.TaggedError("QueueLifecycleError")
   readonly operation: "create" | "start" | "stop";
 }> {}
 
-const enqueue = (boss: PgBoss, name: QueueName, job: object, options: SendOptions = {}) =>
+const jobDefaults = {
+  retryLimit: 20,
+  retryDelay: 5,
+  expireInSeconds: 90,
+  deleteAfterSeconds: 86400,
+};
+
+const inTransaction = (write: (db: NonNullable<SendOptions["db"]>) => Promise<unknown>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     // Capture the current transaction connection here; this adapter never escapes this call.
     const runtime = yield* Effect.context<never>();
     yield* Effect.tryPromise({
       try: () =>
-        boss.send(name, job, {
-          retryLimit: 20,
-          retryDelay: 5,
-          expireInSeconds: 90,
-          deleteAfterSeconds: 86400,
-          ...options,
-          db: {
-            executeSql: async (text, values) => ({
-              rows: Array.from(
-                await Effect.runPromiseWith(runtime)(
-                  sql.unsafe<Record<string, unknown>>(text, values).withoutTransform,
-                ),
+        write({
+          executeSql: async (text, values) => ({
+            rows: Array.from(
+              await Effect.runPromiseWith(runtime)(
+                sql.unsafe<Record<string, unknown>>(text, values).withoutTransform,
               ),
-            }),
-          },
+            ),
+          }),
         }),
       catch: () => new QueueOperationError(),
     }).pipe(Effect.uninterruptible);
   });
+
+// One statement for the whole batch. Singleton conflicts skip only the conflicting jobs.
+const enqueue = (boss: PgBoss, name: QueueName, jobs: ReadonlyArray<JobInsert>) =>
+  inTransaction((db) =>
+    boss.insert(
+      name,
+      jobs.map((job) => ({ ...jobDefaults, ...job })),
+      { db },
+    ),
+  );
 
 const initialize = (boss: PgBoss) =>
   Effect.tryPromise({
@@ -83,7 +92,7 @@ const runDue = <R>(boss: PgBoss, name: QueueName, handler: JobHandler<R>) =>
     }
   });
 
-export interface QueueOptions {
+interface QueueOptions {
   // Disable pg-boss supervision, monitoring, cron scheduling and instance registration when the
   // embedding runs jobs itself through runDue instead of background workers.
   readonly background: boolean;
@@ -135,22 +144,7 @@ const makeQueue = (url: Redacted.Redacted<string>, options: QueueOptions) =>
     }).pipe(Effect.uninterruptible);
     return {
       initialize: initialize(client),
-      enqueueDelivery: (job: DeliveryJob, time?: Date) =>
-        enqueue(client, deliveryQueue, job, time === undefined ? {} : { startAfter: time }),
-      enqueueNotification: (eventId: string, time: Date) =>
-        enqueue(
-          client,
-          notificationQueue,
-          { eventId },
-          { startAfter: time, singletonKey: eventId },
-        ),
-      enqueueExpiry: (operationId: string, time: Date) =>
-        enqueue(
-          client,
-          expiryQueue,
-          { operationId },
-          { startAfter: time, singletonKey: operationId },
-        ),
+      enqueue: (name: QueueName, jobs: ReadonlyArray<JobInsert>) => enqueue(client, name, jobs),
       openConsumers: (shutdownGraceMs: number) =>
         options.background
           ? makeConsumers(client, shutdownGraceMs)

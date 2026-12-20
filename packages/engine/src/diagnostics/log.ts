@@ -34,7 +34,7 @@ export type FailureCategory =
   | "correlation_conflict"
   | "defect"
   | "interrupted";
-export interface Diagnostic {
+interface Diagnostic {
   readonly event:
     | "application_operation"
     | "provider_send"

@@ -7,7 +7,6 @@ import { DomainError } from "../errors.js";
 import { validateProviderConfiguration } from "../providers/internal.js";
 import { ProviderInstance, ProviderInstanceIdSchema } from "../providers/contract.js";
 import type { InstanceSettings } from "./contracts.js";
-import { type ResourceRecord } from "./store.js";
 
 export const encryptAccountSecret = (
   crypto: CryptoConfig,
@@ -24,6 +23,17 @@ export const encryptAccountSecret = (
     `runtime:${purpose}`,
     JSON.stringify(secret),
   );
+const decryptSecret = (
+  config: RuntimeConfiguration,
+  ciphertext: Ciphertext,
+  secret: { readonly accountId: string; readonly purpose: string; readonly version: string },
+) =>
+  decrypt(
+    config.settings.crypto,
+    { projectId: `account:${secret.accountId}`, operationId: secret.version },
+    `runtime:${secret.purpose}`,
+    ciphertext,
+  ).pipe(Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))));
 export const secretVersion = (
   config: RuntimeConfiguration,
   accountId: string,
@@ -37,17 +47,34 @@ export const secretVersion = (
       sql`SELECT ciphertext FROM otp_router.account_secret_versions WHERE id = ${version} AND account_id = ${accountId} AND purpose = ${purpose} AND NOT revoked AND ciphertext IS NOT NULL`,
     ))[0];
     if (record === undefined) return yield* new DomainError({ code: "delivery_unavailable" });
-    const text = yield* decrypt(
-      config.settings.crypto,
-      { projectId: `account:${accountId}`, operationId: version },
-      `runtime:${purpose}`,
-      record.ciphertext,
+    return yield* decryptSecret(config, record.ciphertext, { accountId, purpose, version });
+  });
+const SendAccount = Schema.Struct({
+  id: Schema.String,
+  adapter_id: Schema.String,
+  schema_version: Schema.String,
+  identity: Schema.Json,
+  send_version: Schema.NullOr(Schema.String),
+  ciphertext: Schema.NullOr(Ciphertext),
+});
+type SendAccount = typeof SendAccount.Type;
+/** Provider accounts with their current send credential, keyed by account ID. */
+export const loadSendAccounts = (accountIds: readonly string[]) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const accounts = yield* rows(
+      SendAccount,
+      sql`SELECT a.id,a.adapter_id,a.schema_version,a.identity,c.version_id AS send_version,v.ciphertext
+        FROM otp_router.provider_accounts a
+        LEFT JOIN otp_router.account_current_secrets c ON c.account_id = a.id AND c.purpose = 'send'
+        LEFT JOIN otp_router.account_secret_versions v ON v.id = c.version_id AND NOT v.revoked
+        WHERE a.id IN (SELECT jsonb_array_elements_text(${JSON.stringify(accountIds)}::jsonb))`,
     );
-    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json))(text);
+    return new Map(accounts.map((account) => [account.id, account]));
   });
 export const providerConfiguration = (
   config: RuntimeConfiguration,
-  account: ResourceRecord,
+  account: SendAccount | undefined,
   options: {
     readonly instanceId: string;
     readonly revision: number;
@@ -55,25 +82,30 @@ export const providerConfiguration = (
   },
 ) =>
   Effect.gen(function* () {
-    if (account.data.kind !== "account") return yield* Effect.die(new Error("Invalid account"));
-    const adapter = config.adapters.get(account.data.adapterId);
-    const sendVersion = account.send_version;
+    const adapter = account === undefined ? undefined : config.adapters.get(account.adapter_id);
     if (
+      account === undefined ||
       adapter === undefined ||
-      adapter.schemaVersion !== account.data.schemaVersion ||
-      sendVersion === null
+      adapter.schemaVersion !== account.schema_version ||
+      account.send_version === null ||
+      account.ciphertext === null
     )
       return yield* new DomainError({ code: "delivery_unavailable" });
-    const secrets = yield* secretVersion(config, account.id, "send", sendVersion);
+    const secrets = yield* decryptSecret(config, account.ciphertext, {
+      accountId: account.id,
+      purpose: "send",
+      version: account.send_version,
+    });
     const prepared = {
       instanceId: yield* Schema.decodeEffect(ProviderInstanceIdSchema)(options.instanceId),
       revision: String(options.revision),
-      identity: account.data.identity,
+      identity: account.identity,
       secrets,
       execution: options.settings.execution,
       templates: options.settings.templates,
       sendTimeoutMs: options.settings.sendTimeoutMs,
     };
+    // Reject an incompatible stored secret before a send is committed against it.
     yield* validateProviderConfiguration(adapter.secretsSchema, secrets).pipe(
       Effect.mapError(() => new DomainError({ code: "delivery_unavailable" })),
     );

@@ -5,7 +5,11 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { cleanup, invalidateRestoredOperations } from "../packages/engine/src/maintenance.js";
 import { createChallenge } from "../packages/engine/src/challenges/create.js";
 import type { KeyRing } from "../packages/engine/src/crypto.js";
-import { quotaRetryAt, sendLimits } from "../packages/engine/src/delivery/quotas.js";
+import {
+  commonSendLimits,
+  loadBlocks,
+  quotaRetryAt,
+} from "../packages/engine/src/delivery/quotas.js";
 import type { RuntimeConfiguration, Settings } from "../packages/engine/src/config/config.js";
 import {
   validateDeploymentIdentity,
@@ -297,13 +301,13 @@ describe("database compatibility and maintenance", () => {
       await harness.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'`,
+          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'`,
         ),
       ),
     ).toEqual([{ count: 1 }]);
 
     await harness.run(
-      harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE kind IN ('create','admission')`,
+      harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE kind IN ('create','admission')`,
     );
     await harness.run(validateDeploymentIdentity(changed, true));
     await harness.run(validateDeploymentIdentity(changed));
@@ -346,7 +350,7 @@ describe("database compatibility and maintenance", () => {
       await harness.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'`,
+          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'`,
         ),
       ),
     ).toEqual([{ count: 1 }]);
@@ -385,11 +389,9 @@ describe("database compatibility and maintenance", () => {
     );
     await harness.run(
       harness.pg`
-        WITH events AS (
-          INSERT INTO otp_router.quota_events(kind,event_id,occurred_at)
-          SELECT 'send',gen_random_uuid(),clock_timestamp() - interval '25 hours' FROM generate_series(1,1005)
-          UNION ALL SELECT 'send',gen_random_uuid(),clock_timestamp() RETURNING event_id,kind
-        ) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'instance',${quotaIdentity},event_id,kind FROM events
+        INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at)
+        SELECT 'shared',${quotaIdentity},'send',gen_random_uuid(),clock_timestamp() - interval '25 hours' FROM generate_series(1,1005)
+        UNION ALL SELECT 'shared',${quotaIdentity},'send',gen_random_uuid(),clock_timestamp()
       `,
     );
 
@@ -438,12 +440,63 @@ describe("database compatibility and maintenance", () => {
               count(*) FILTER (
                 WHERE occurred_at > clock_timestamp() - interval '24 hours'
               )::integer AS live_count
-            FROM otp_router.quota_events e JOIN otp_router.quota_allocations a ON (a.event_id,a.kind) = (e.event_id,e.kind)
-            WHERE a.scope_id = ${quotaIdentity}
+            FROM otp_router.quota_usage
+            WHERE scope_id = ${quotaIdentity}
           `,
         ),
       ),
     ).toEqual([{ old_count: 0, live_count: 1 }]);
+  });
+
+  it("advances each project's replay floor across event batches without lowering it later", async () => {
+    const harness = current();
+    const suffix = randomUUID();
+    const first = `events-a-${suffix}`;
+    const second = `events-b-${suffix}`;
+    const pendingEvent = randomUUID();
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.project_streams(project_id,head) VALUES (${first},1006),(${second},4)`,
+    );
+    await harness.run(
+      harness.pg`
+        INSERT INTO otp_router.events(id,subject_id,kind,revision,project_id,operation_id,stream_sequence,occurred_at,body)
+        SELECT CASE WHEN project = ${second} AND sequence = 2 THEN ${pendingEvent}::uuid ELSE gen_random_uuid() END,
+          gen_random_uuid(),'delivery.updated',1,project,gen_random_uuid(),sequence,
+          clock_timestamp() - CASE WHEN sequence = last THEN interval '0 days' ELSE interval '31 days' END,'{}'
+        FROM (VALUES (${first},1006),(${second},4)) AS streams(project,last)
+        CROSS JOIN LATERAL generate_series(1,last) AS series(sequence)
+      `,
+    );
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.notifications(event_id,next_attempt_at) VALUES (${pendingEvent},clock_timestamp())`,
+    );
+    const streams = () =>
+      harness.run(
+        rows(
+          Schema.Struct({ floor: Schema.String, retained: Schema.Array(Schema.Int) }),
+          harness.pg`
+            SELECT s.floor::text,ARRAY(
+              SELECT stream_sequence::integer FROM otp_router.events e WHERE e.project_id = s.project_id ORDER BY stream_sequence
+            ) AS retained
+            FROM otp_router.project_streams s WHERE s.project_id IN (${first},${second}) ORDER BY s.project_id
+          `,
+        ),
+      );
+
+    await harness.run(cleanup(harness.configuration));
+    expect(await streams()).toEqual([
+      { floor: "1005", retained: [1006] },
+      { floor: "3", retained: [2, 4] },
+    ]);
+
+    await harness.run(
+      harness.pg`UPDATE otp_router.notifications SET state = 'delivered', delivered_at = clock_timestamp() - interval '31 days' WHERE event_id = ${pendingEvent}`,
+    );
+    await harness.run(cleanup(harness.configuration));
+    expect(await streams()).toEqual([
+      { floor: "1005", retained: [1006] },
+      { floor: "3", retained: [4] },
+    ]);
   });
 
   it("retains expired operation results for live work and safely reuses the key after cleanup", async () => {
@@ -526,13 +579,13 @@ describe("database compatibility and maintenance", () => {
       await harness.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'`,
+          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'`,
         ),
       ),
     ).toEqual([{ count: 1 }]);
 
     await harness.run(
-      harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
+      harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
     );
     const reused = await create(operationKey);
     expect(reused.replayed).toBe(false);
@@ -557,15 +610,21 @@ describe("database compatibility and maintenance", () => {
       new Date(now.getTime() - 5 * 60_000),
     ]) {
       await harness.run(
-        harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${randomUUID()},${occurredAt}) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'deployment','',event_id,kind FROM event`,
+        harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('deployment','','send',${randomUUID()},${occurredAt})`,
       );
     }
-    const limits = await harness.run(
-      sendLimits(harness.configuration.settings, "unused-recipient", "fake", "demo"),
-    );
-    expect(await harness.run(quotaRetryAt(limits, now))).toBe("2030-01-02T13:00:00.000Z");
-    expect(
-      await harness.run(quotaRetryAt(limits, new Date("2030-01-02T13:00:00.000Z"))),
-    ).toBeUndefined();
+    const { settings } = harness.configuration;
+    const limits = commonSendLimits(settings, "unused-recipient", {
+      id: "demo",
+      state: "active",
+      sendEpoch: 1,
+      authorizationRequired: false,
+      sendLimit15m: 100,
+      sendLimit24h: 100,
+    });
+    const retryAt = async (time: Date) =>
+      quotaRetryAt(await harness.run(loadBlocks(limits, time)), limits);
+    expect(await retryAt(now)).toBe("2030-01-02T13:00:00.000Z");
+    expect(await retryAt(new Date("2030-01-02T13:00:00.000Z"))).toBeUndefined();
   });
 });

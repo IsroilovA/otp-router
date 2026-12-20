@@ -19,7 +19,7 @@ export OTP_ROUTER_CONFIG_DIR=/absolute/path/config
 docker compose -f examples/deployment/compose.yaml up -d --wait
 ```
 
-The example pins a router version, binds its application port to host loopback, and keeps readiness inside the container. Pin router and PostgreSQL image digests in production and provide TLS or private-network access. `down` retains the database volume; `down --volumes` removes it.
+The example pins a router version, binds its application port to host loopback, and keeps readiness inside the container. Pin router and PostgreSQL image digests in production and provide TLS or private-network access. Rate-limit the public `/webhooks` path at the proxy: the router caps concurrent callback work, but callers are unauthenticated until their signature is checked. `down` retains the database volume; `down --volumes` removes it.
 
 ## Startup and shutdown
 

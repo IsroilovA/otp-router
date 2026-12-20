@@ -2,10 +2,8 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { ConfigurationError, type RuntimeConfiguration } from "../config/config.js";
 import { rows } from "../database/query.js";
-import { ResourceData } from "../runtime/contracts.js";
+import { InstanceSettings } from "../runtime/contracts.js";
 import { validateJson } from "../runtime/validation.js";
-import { resource } from "../runtime/store.js";
-import { lockRuntime } from "../runtime/store.js";
 
 const incompatible = () => new ConfigurationError({ reason: "incompatible_capabilities" });
 const Acquired = Schema.Array(Schema.Tuple([Schema.Boolean]));
@@ -41,16 +39,7 @@ const validateStoredCapabilities = (config: RuntimeConfiguration, exclusive: boo
     if (exclusive)
       yield* sql`INSERT INTO otp_router.deployment_capabilities(singleton,fingerprint) VALUES (true,${config.capabilityFingerprint}) ON CONFLICT (singleton) DO UPDATE SET fingerprint = EXCLUDED.fingerprint`;
     else yield* assertCapabilities(config);
-    const retained = yield* rows(
-      Schema.Struct({ data: ResourceData }),
-      sql`SELECT v.data FROM otp_router.runtime_revisions v JOIN otp_router.runtime_resources r ON r.kind = v.kind AND r.id = v.resource_id
-      WHERE (r.state <> 'retired' AND v.revision = r.configuration_revision)
-      OR EXISTS (SELECT 1 FROM otp_router.operation_route_steps s WHERE (v.kind = 'instance' AND s.provider_instance_id = v.resource_id AND s.instance_revision = v.revision) OR (v.kind = 'account' AND s.account_id = v.resource_id))
-      OR EXISTS (SELECT 1 FROM otp_router.delivery_operations o WHERE v.kind = 'policy' AND o.policy_id = v.resource_id AND o.policy_revision = v.revision)
-      OR EXISTS (SELECT 1 FROM otp_router.callback_inbox i JOIN otp_router.provider_instances instance ON instance.id = i.provider_instance_id WHERE (v.kind = 'instance' AND v.resource_id = instance.id AND i.instance_revisions @> jsonb_build_array(v.revision)) OR (v.kind = 'account' AND v.resource_id = instance.account_id))`,
-    );
-    for (const { data } of retained)
-      yield* validateRetainedData(config, data).pipe(Effect.mapError(incompatible));
+    yield* validateRetained(config).pipe(Effect.mapError(incompatible));
     const invalid = yield* rows(
       Schema.Struct({ invalid: Schema.Boolean }),
       sql`SELECT
@@ -64,8 +53,12 @@ const validateStoredCapabilities = (config: RuntimeConfiguration, exclusive: boo
 export const assertCapabilities = (config: RuntimeConfiguration, exclusiveRuntime = false) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`SELECT pg_advisory_xact_lock_shared(715736294141)`;
-    yield* lockRuntime(exclusiveRuntime);
+    // Runtime authority precedes project, request identity, sorted quotas, operation, and event
+    // locks. Shared readers commit concurrently; administration serializes authority changes.
+    // The fingerprint is read in its own statement, after both locks are held.
+    yield* exclusiveRuntime
+      ? sql`SELECT pg_advisory_xact_lock_shared(715736294141),pg_advisory_xact_lock(715736294142)`
+      : sql`SELECT pg_advisory_xact_lock_shared(715736294141),pg_advisory_xact_lock_shared(715736294142)`;
     const stored = yield* rows(
       Schema.Struct({ fingerprint: Schema.String }),
       sql`SELECT fingerprint FROM otp_router.deployment_capabilities WHERE singleton`,
@@ -73,25 +66,55 @@ export const assertCapabilities = (config: RuntimeConfiguration, exclusiveRuntim
     if (stored[0]?.fingerprint !== config.capabilityFingerprint) return yield* incompatible();
   });
 
-const validateRetainedData = (config: RuntimeConfiguration, data: typeof ResourceData.Type) =>
+// Configuration that can still send, or that a saved route or unmatched callback still refers to.
+const validateRetained = (config: RuntimeConfiguration) =>
   Effect.gen(function* () {
-    if (data.kind === "policy") {
-      if (data.settings.selectorId !== undefined && !config.selectors.has(data.settings.selectorId))
-        return yield* incompatible();
-      return;
-    }
-    if (data.kind === "scope") return;
-    const account =
-      data.kind === "account" ? data : (yield* resource("account", data.accountId)).data;
-    if (account.kind !== "account") return yield* incompatible();
-    const adapter = config.adapters.get(account.adapterId);
-    if (adapter === undefined || adapter.schemaVersion !== account.schemaVersion)
-      return yield* incompatible();
-    yield* validateJson(adapter.identitySchema, account.identity);
-    if (data.kind === "instance") {
-      yield* validateJson(adapter.executionSchema, data.settings.execution);
+    const sql = yield* SqlClient.SqlClient;
+    const adapterFor = (record: {
+      readonly adapter_id: string;
+      readonly schema_version: string;
+    }) => {
+      const adapter = config.adapters.get(record.adapter_id);
+      return adapter === undefined || adapter.schemaVersion !== record.schema_version
+        ? Effect.fail(incompatible())
+        : Effect.succeed(adapter);
+    };
+    const accounts = yield* rows(
+      Schema.Struct({
+        adapter_id: Schema.String,
+        schema_version: Schema.String,
+        identity: Schema.Json,
+      }),
+      sql`SELECT a.adapter_id,a.schema_version,a.identity FROM otp_router.provider_accounts a WHERE a.state <> 'retired'
+        OR EXISTS (SELECT 1 FROM otp_router.operation_route_steps s WHERE s.account_id = a.id)
+        OR EXISTS (SELECT 1 FROM otp_router.callback_inbox c JOIN otp_router.provider_instances i ON i.id = c.provider_instance_id WHERE i.account_id = a.id)`,
+    );
+    for (const account of accounts)
+      yield* validateJson((yield* adapterFor(account)).identitySchema, account.identity);
+    const instances = yield* rows(
+      Schema.Struct({
+        adapter_id: Schema.String,
+        schema_version: Schema.String,
+        settings: InstanceSettings,
+      }),
+      sql`SELECT a.adapter_id,a.schema_version,v.settings FROM otp_router.instance_revisions v
+        JOIN otp_router.provider_instances i ON i.id = v.instance_id JOIN otp_router.provider_accounts a ON a.id = i.account_id
+        WHERE (i.state <> 'retired' AND v.revision = i.configuration_revision)
+        OR EXISTS (SELECT 1 FROM otp_router.operation_route_steps s WHERE (s.provider_instance_id,s.instance_revision) = (v.instance_id,v.revision))
+        OR EXISTS (SELECT 1 FROM otp_router.callback_inbox c WHERE c.provider_instance_id = v.instance_id AND c.instance_revisions @> jsonb_build_array(v.revision))`,
+    );
+    for (const { settings, ...account } of instances) {
+      const adapter = yield* adapterFor(account);
+      yield* validateJson(adapter.executionSchema, settings.execution);
       if (adapter.templateSchema !== null)
-        for (const template of Object.values(data.settings.templates))
+        for (const template of Object.values(settings.templates))
           yield* validateJson(adapter.templateSchema, template);
     }
+    const selectors = yield* rows(
+      Schema.Struct({ id: Schema.String }),
+      sql`SELECT DISTINCT v.settings->>'selectorId' AS id FROM otp_router.policy_revisions v JOIN otp_router.routing_policies p ON p.id = v.policy_id
+        WHERE v.settings ? 'selectorId' AND ((p.state <> 'retired' AND v.revision = p.configuration_revision)
+        OR EXISTS (SELECT 1 FROM otp_router.delivery_operations o WHERE (o.policy_id,o.policy_revision) = (v.policy_id,v.revision)))`,
+    );
+    if (selectors.some(({ id }) => !config.selectors.has(id))) return yield* incompatible();
   });

@@ -5,7 +5,10 @@ import { callbackIdentity } from "../packages/engine/src/delivery/correlation.js
 import { makeTelegramDefinition } from "../packages/engine/src/providers/telegram.js";
 import type { HttpRequest } from "../packages/engine/src/providers/transport.js";
 import { ageAdmission } from "./fixture.js";
-import { ProviderCallbacksLive } from "../packages/engine/src/delivery/provider-callbacks.js";
+import {
+  ProviderCallbacks,
+  ProviderCallbacksLive,
+} from "../packages/engine/src/delivery/provider-callbacks.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Cause, Context, Effect, Exit, Layer, Schema } from "effect";
@@ -28,11 +31,9 @@ import { rows, single } from "../packages/engine/src/database/query.js";
 import type { DeliveryInput } from "../packages/engine/src/delivery/input.js";
 import { ingestEvents } from "../packages/engine/src/delivery/callbacks.js";
 import { requestDelivery } from "../packages/engine/src/challenges/deliver.js";
-import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
+import { dispatch, reserveDispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { recordOutcome } from "../packages/engine/src/delivery/outcomes.js";
-import { makeWebHandler } from "../apps/server/src/http/transport.js";
-import { WebhookError, WebhookHandler } from "../apps/server/src/http/callbacks/contracts.js";
-import { WebhooksLive } from "../apps/server/src/http/callbacks/service.js";
+import { testWebHandler } from "./http.js";
 import {
   ProviderContractVersion,
   ProviderInstance,
@@ -276,7 +277,7 @@ const configuration = {
 
 let postgres: PostgresFixture | undefined;
 let runtime: IntegrationRuntime | undefined;
-let web: ReturnType<typeof makeWebHandler> | undefined;
+let web: ReturnType<typeof testWebHandler> | undefined;
 
 const currentRuntime = (): IntegrationRuntime => {
   if (runtime === undefined) throw new Error("Integration runtime is not initialized");
@@ -489,7 +490,7 @@ const waitForChallengeRowWaiter = async (): Promise<void> => {
 const advanceAdmission = () =>
   currentRuntime().run(
     currentRuntime()
-      .pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
+      .pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
   );
 
 const readCode = async (challengeId: string): Promise<string> => {
@@ -526,22 +527,12 @@ beforeAll(async () => {
   postgres = await startPostgres();
   try {
     runtime = await startRuntime(postgres.databaseUrl, configuration);
-    web = makeWebHandler(
+    web = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey] }],
       },
-      {
-        projects: runtime.projects,
-        runtime: runtime.runtime,
-        router: runtime.router,
-        delivery: runtime.delivery,
-        history: runtime.history,
-        webhooks: {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        },
-      },
+      runtime,
     );
   } catch (error) {
     await postgres.close();
@@ -578,7 +569,7 @@ describe("PostgreSQL integration", () => {
     );
     expect(rejected).toMatchObject({ _tag: "Failure", failure: { code: "invalid_request" } });
     expect(await count("challenges")).toBe(0);
-    expect(await count("quota_events")).toBe(0);
+    expect(await count("quota_usage")).toBe(0);
     expect(await count("delivery_attempts")).toBe(0);
     const created = await create();
     const challengeId = Schema.decodeUnknownSync(Snapshot)(created.body).challengeId;
@@ -605,25 +596,15 @@ describe("PostgreSQL integration", () => {
 
   it("preserves idempotent replay while application API keys rotate", async () => {
     const nextApiKey = "integration-next-api-key-that-is-at-least-32-bytes";
-    const dependencies = {
-      projects: currentRuntime().projects,
-      runtime: currentRuntime().runtime,
-      router: currentRuntime().router,
-      delivery: currentRuntime().delivery,
-      history: currentRuntime().history,
-      webhooks: {
-        handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-      },
-    };
-    const overlap = makeWebHandler(
+    const dependencies = currentRuntime();
+    const overlap = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey, nextApiKey] }],
       },
       dependencies,
     );
-    const afterRotation = makeWebHandler(
+    const afterRotation = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [nextApiKey] }],
@@ -700,7 +681,7 @@ describe("PostgreSQL integration", () => {
     const identity = operationIdentity(
       currentRuntime().configuration.settings.crypto.deploymentId,
       "demo",
-      { name: "cancel", target: challengeId, key: operationKey },
+      { name: "managed:cancel", target: challengeId, key: operationKey },
     );
     const acquired = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -887,7 +868,7 @@ describe("PostgreSQL integration", () => {
       expect(
         await query(
           Counts,
-          "SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind IN ('guess','send')",
+          "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind IN ('guess','send')",
         ),
       ).toEqual([{ count: 0 }]);
 
@@ -940,7 +921,7 @@ describe("PostgreSQL integration", () => {
     const challengeId = challengeIdFrom(created);
     const code = await readCode(challengeId);
     const oldJob = await fetchJob();
-    expect(await harness.run(dispatchGate(harness.configuration, oldJob.data))).toBeDefined();
+    expect(await harness.run(reserveDispatch(harness.configuration, oldJob.data))).toBeDefined();
 
     await Promise.all([
       Effect.runPromise(
@@ -1150,7 +1131,7 @@ describe("PostgreSQL integration", () => {
     const identity = operationIdentity(
       currentRuntime().configuration.settings.crypto.deploymentId,
       "demo",
-      { name: "deliver", target: challengeId, key: operationKey },
+      { name: "managed:deliver", target: challengeId, key: operationKey },
     );
     expect(
       await query(
@@ -1184,7 +1165,7 @@ describe("PostgreSQL integration", () => {
     const challengeId = challengeIdFrom(created);
     const eventId = randomUUID();
     await harness.run(
-      harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${eventId},clock_timestamp()) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'shared','fake-primary',event_id,kind FROM event`,
+      harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('shared','fake-primary','send',${eventId},clock_timestamp())`,
     );
     await harness.run(
       harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second' WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
@@ -1207,7 +1188,7 @@ describe("PostgreSQL integration", () => {
       failure: { code: "rate_limited" },
     });
     const identity = operationIdentity(config.settings.crypto.deploymentId, "demo", {
-      name: "deliver",
+      name: "managed:deliver",
       target: challengeId,
       key: operationKey,
     });
@@ -1219,7 +1200,7 @@ describe("PostgreSQL integration", () => {
     ).toEqual([{ count: 0 }]);
 
     await harness.run(
-      harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '15 minutes 1 second' WHERE event_id = ${eventId}`,
+      harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '15 minutes 1 second' WHERE event_id = ${eventId}`,
     );
     const accepted = await harness.run(
       requestDelivery(config, { ...request, requestId: randomUUID() }),
@@ -1284,7 +1265,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'",
       ),
     ).toEqual([{ count: 2 }]);
   });
@@ -1474,7 +1455,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_allocations WHERE scope = 'deployment' AND kind = 'send'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE scope = 'deployment' AND kind = 'send'",
       ),
     ).toEqual([{ count: 1 }]);
     expect(await count("delivery_attempts")).toBe(1);
@@ -1554,19 +1535,22 @@ describe("PostgreSQL integration", () => {
   it("falls back from Telegram rejection without changing the code or deadline", async () => {
     const harness = currentRuntime();
     const requests: HttpRequest[] = [];
-    const telegram = makeTelegramDefinition({
-      execute: (request) =>
-        Effect.sync(() => {
-          requests.push(request);
-          return {
-            status: 400,
-            headers: {},
-            body: new TextEncoder().encode(
-              JSON.stringify({ ok: false, error: "PHONE_NUMBER_NOT_AVAILABLE" }),
-            ),
-          };
-        }),
-    });
+    const telegram = makeTelegramDefinition(
+      { callbackBaseUrl: "https://router.example/webhooks" },
+      {
+        execute: (request) =>
+          Effect.sync(() => {
+            requests.push(request);
+            return {
+              status: 400,
+              headers: {},
+              body: new TextEncoder().encode(
+                JSON.stringify({ ok: false, error: "PHONE_NUMBER_NOT_AVAILABLE" }),
+              ),
+            };
+          }),
+      },
+    );
     const context = await Effect.runPromise(
       Effect.scoped(
         Layer.build(
@@ -2114,7 +2098,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_allocations WHERE kind = 'send'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'send'",
       ),
     ).toEqual([{ count: 0 }]);
     expect(
@@ -2252,7 +2236,7 @@ describe("PostgreSQL integration", () => {
     const created = await create("stale-invalid-recipient");
     const challengeId = challengeIdFrom(created);
     const oldJob = await fetchJob();
-    const reserved = await harness.run(dispatchGate(harness.configuration, oldJob.data));
+    const reserved = await harness.run(reserveDispatch(harness.configuration, oldJob.data));
     expect(reserved?.providerId).toBe("fake-primary");
     await harness.run(
       harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second' WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
@@ -2533,26 +2517,19 @@ describe("PostgreSQL integration", () => {
         ],
       ]),
     };
-    const webhooks = await harness.run(
-      WebhookHandler.pipe(
-        Effect.provide(WebhooksLive.pipe(Layer.provide(ProviderCallbacksLive))),
+    const callbacks = await harness.run(
+      ProviderCallbacks.pipe(
+        Effect.provide(ProviderCallbacksLive),
         Effect.provideService(RouterConfig, configuration),
         Effect.scoped,
       ),
     );
-    const server = makeWebHandler(
+    const server = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey] }],
       },
-      {
-        projects: harness.projects,
-        runtime: harness.runtime,
-        router: harness.router,
-        delivery: harness.delivery,
-        history: harness.history,
-        webhooks,
-      },
+      { ...harness, callbacks },
     );
     try {
       const response = await server.handler(
@@ -2714,7 +2691,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_allocations WHERE scope = 'deployment' AND kind = 'send'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE scope = 'deployment' AND kind = 'send'",
       ),
     ).toEqual([{ count: 1 }]);
   });
@@ -2731,7 +2708,7 @@ describe("PostgreSQL integration", () => {
       adapters: fixtureAdapters(providers),
     };
     await harness.run(
-      harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${randomUUID()},clock_timestamp()) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'shared','fake-primary',event_id,kind FROM event`,
+      harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('shared','fake-primary','send',${randomUUID()},clock_timestamp())`,
     );
     const created = await createDirect(config, "same-channel-create", {
       ...createInput(),
@@ -2847,7 +2824,7 @@ describe("PostgreSQL integration", () => {
           }).pipe(Effect.provide(owner)),
         ),
       );
-    const denied = await currentRuntime().run(challengeStatus(limited, firstId));
+    const denied = await currentRuntime().run(challengeStatus(limited, "demo", firstId));
     expectVerifyForecast(denied.body, "rate_limited");
     const blocked = {
       _tag: "Failure",
@@ -2862,7 +2839,7 @@ describe("PostgreSQL integration", () => {
       expect(result).not.toHaveProperty(["failure", "retryAt"]);
     }
     const disabled = withSettings({ recipientGuessLimit15m: null });
-    const reopened = await currentRuntime().run(challengeStatus(disabled, firstId));
+    const reopened = await currentRuntime().run(challengeStatus(disabled, "demo", firstId));
     expect(reopened.body).toMatchObject({ revision: denied.body.revision + 1 });
     expect(reopened.body.actions).toEqual({
       ...denied.body.actions,
@@ -2872,7 +2849,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'guess'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'guess'",
       ),
     ).toEqual([{ count: 1 }]);
     expect(
@@ -2913,7 +2890,7 @@ describe("PostgreSQL integration", () => {
           const requestId = randomUUID();
           const result = await harness.run(verify(guess, requestId));
           expect(result.outcome).toBe("incorrect_code");
-          const snapshot = (await harness.run(challengeStatus(config, challengeId))).body;
+          const snapshot = (await harness.run(challengeStatus(config, "demo", challengeId))).body;
           expect(result.body).toMatchObject({
             error: {
               code: "incorrect_code",
@@ -2940,11 +2917,10 @@ describe("PostgreSQL integration", () => {
       }
       expect(
         await query(
-          Schema.Struct({ events: Schema.Int, allocations: Schema.Int }),
-          `SELECT (SELECT count(*)::int FROM otp_router.quota_events WHERE kind = 'guess') AS events,
-          (SELECT count(*)::int FROM otp_router.quota_allocations WHERE kind = 'guess') AS allocations`,
+          Counts,
+          "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'guess'",
         ),
-      ).toEqual([{ events: expectedUsage, allocations: expectedUsage }]);
+      ).toEqual([{ count: expectedUsage }]);
     },
   );
 
@@ -3284,7 +3260,7 @@ it.each([
     const config = base;
     const exhaust = () =>
       harness.run(
-        harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${randomUUID()},clock_timestamp()) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'shared',${blockedId},event_id,kind FROM event`,
+        harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('shared',${blockedId},'send',${randomUUID()},clock_timestamp())`,
       );
     if (phase === "creation") await exhaust();
     const created = await createDirect(config, `skip-quota-${phase}`);
@@ -3313,7 +3289,7 @@ it.each([
     if (phase !== "creation") await dispatchNext(config);
     expect(blocked.sends).toHaveLength(0);
     expect(delivered.sends).toHaveLength(1);
-    const status = await harness.run(challengeStatus(config, challengeId));
+    const status = await harness.run(challengeStatus(config, "demo", challengeId));
     expect(status.body).toMatchObject({ state: "accepted" });
     expect(await harness.queue.fetch(deliveryQueue)).toHaveLength(0);
     expect(

@@ -1,7 +1,8 @@
-import { PgClient } from "@effect/sql-pg";
-import { Context, Data, Effect, Layer, Schema } from "effect";
+import type { PgClient } from "@effect/sql-pg";
+import { Context, Data, Effect, Layer, Schema, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import { assertCapabilities } from "../config/deployment.js";
+import type { RuntimeConfiguration } from "../config/config.js";
 import { RouterConfig } from "../config/runtime.js";
 import { rows } from "../database/query.js";
 import { transaction } from "../database/transaction.js";
@@ -13,12 +14,12 @@ import type {
   CallbackResult,
   NormalizedDeliveryEvent,
 } from "../providers/contract.js";
-import { Queue } from "../queue/client.js";
-import { ResourceData } from "../runtime/contracts.js";
+import type { Queue } from "../queue/client.js";
+import { InstanceSettings } from "../runtime/contracts.js";
 import { secretVersion } from "../runtime/providers.js";
-import { resource } from "../runtime/store.js";
+import { findAccount, findInstance } from "../runtime/store.js";
 import { ingestEvents, type CallbackEvidence } from "./callbacks.js";
-import { DeliveryOwner } from "./owner.js";
+import type { DeliveryOwner } from "./owner.js";
 export interface ProviderCallbackRequest {
   readonly providerInstanceId: string;
   readonly callback: CallbackInput;
@@ -35,65 +36,76 @@ export class ProviderCallbacks extends Context.Service<
     readonly ingest: (input: ProviderCallbackRequest) => Effect.Effect<void, ProviderCallbackError>;
   }
 >()("otp-router/ProviderCallbacks") {}
+
+// Callback traffic is unauthenticated until checked. It may occupy only part of the ten-connection
+// pool, and the timeout also bounds how long a waiting request keeps its body in memory.
+const CALLBACK_CONCURRENCY = 4;
+const CALLBACK_TIMEOUT = "10 seconds";
+
+const loadCallback = (config: RuntimeConfiguration, instanceId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* assertCapabilities(config);
+    const instance = yield* findInstance(instanceId);
+    const account = yield* findAccount(instance.data.accountId);
+    const adapter = config.adapters.get(account.data.adapterId);
+    if (adapter === undefined)
+      return yield* new ProviderCallbackError({ code: "unknown_instance" });
+    const versions = yield* rows(
+      Schema.Struct({ id: Schema.String }),
+      sql`SELECT id FROM otp_router.account_secret_versions WHERE account_id = ${account.id} AND purpose = 'callback' AND NOT revoked AND ciphertext IS NOT NULL ORDER BY created_at DESC`,
+    );
+    const secrets = yield* Effect.forEach(versions, ({ id }) =>
+      secretVersion(config, account.id, "callback", id),
+    );
+    const revisions = yield* rows(
+      Schema.Struct({ revision: Schema.Int, settings: InstanceSettings }),
+      sql`SELECT v.revision,v.settings FROM otp_router.instance_revisions v
+        WHERE v.instance_id = ${instance.id}
+          AND ((${instance.state !== "retired"} AND v.revision = ${instance.configuration_revision})
+            OR EXISTS (SELECT 1 FROM otp_router.operation_route_steps s WHERE s.provider_instance_id = v.instance_id AND s.instance_revision = v.revision)
+            OR EXISTS (SELECT 1 FROM otp_router.callback_inbox i WHERE i.provider_instance_id = v.instance_id AND i.instance_revisions @> jsonb_build_array(v.revision)))
+        ORDER BY v.revision DESC`,
+    );
+    return { adapter, identity: account.data.identity, secrets, revisions };
+  });
+
 export const ProviderCallbacksLive = Layer.effect(
   ProviderCallbacks,
   Effect.gen(function* () {
-    const owner = yield* DeliveryOwner;
-    const pg = yield* PgClient.PgClient;
-    const config = yield* RouterConfig,
-      sql = yield* SqlClient.SqlClient,
-      queue = yield* Queue;
-    const authenticate = (input: ProviderCallbackRequest) =>
-      transaction(
-        Effect.gen(function* () {
-          yield* assertCapabilities(config);
-          const instance = yield* resource("instance", input.providerInstanceId);
-          if (instance.data.kind !== "instance")
-            return yield* new ProviderCallbackError({ code: "unknown_instance" });
-          const account = yield* resource("account", instance.data.accountId);
-          const versions = yield* rows(
-            Schema.Struct({ id: Schema.String }),
-            sql`SELECT id FROM otp_router.account_secret_versions WHERE account_id = ${account.id} AND purpose = 'callback' AND NOT revoked AND ciphertext IS NOT NULL ORDER BY created_at DESC`,
-          );
-          const revisions = yield* rows(
-            Schema.Struct({ revision: Schema.Int, data: ResourceData }),
-            sql`SELECT v.revision,v.data FROM otp_router.runtime_revisions v
-              WHERE v.kind = 'instance' AND v.resource_id = ${instance.id}
-                AND ((${instance.state !== "retired"} AND v.revision = ${instance.configuration_revision})
-                  OR EXISTS (SELECT 1 FROM otp_router.operation_route_steps s WHERE s.provider_instance_id = v.resource_id AND s.instance_revision = v.revision)
-                  OR EXISTS (SELECT 1 FROM otp_router.callback_inbox i WHERE i.provider_instance_id = v.resource_id AND i.instance_revisions @> jsonb_build_array(v.revision)))
-              ORDER BY v.revision DESC`,
-          );
-          if (account.data.kind !== "account")
-            return yield* Effect.die(new Error("Invalid account"));
-          const adapter = config.adapters.get(account.data.adapterId);
-          if (adapter === undefined)
-            return yield* new ProviderCallbackError({ code: "unknown_instance" });
-          const candidates = [];
-          for (const version of versions) {
-            const callbackSecrets = yield* secretVersion(
-              config,
-              account.id,
-              "callback",
-              version.id,
-            );
-            for (const revision of revisions) {
-              if (revision.data.kind !== "instance") continue;
-              const callback = yield* adapter.makeCallback({
-                identity: account.data.identity,
-                execution: revision.data.settings.execution,
-                callbackSecrets,
-              });
-              if (callback !== undefined)
-                candidates.push({ revision: revision.revision, callback });
-            }
-          }
-          if (candidates.length === 0 && versions.length > 0)
-            return yield* new ProviderCallbackError({ code: "unknown_instance" });
-          return yield* decodeCandidates(input.callback, candidates);
+    const config = yield* RouterConfig;
+    const context = yield* Effect.context<
+      PgClient.PgClient | SqlClient.SqlClient | Queue | DeliveryOwner
+    >();
+    const permits = yield* Semaphore.make(CALLBACK_CONCURRENCY);
+    const bounded = <A, E>(work: Effect.Effect<A, E>) =>
+      permits.withPermit(work).pipe(
+        Effect.timeoutOrElse({
+          duration: CALLBACK_TIMEOUT,
+          orElse: () => new ProviderCallbackError({ code: "temporarily_unavailable" }),
         }),
-      ).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+    // Anyone can call this endpoint, so check signatures only after releasing the connection.
+    const authenticate = (input: ProviderCallbackRequest) =>
+      Effect.gen(function* () {
+        const { adapter, identity, secrets, revisions } = yield* transaction(
+          loadCallback(config, input.providerInstanceId),
+        );
+        const candidates = [];
+        for (const callbackSecrets of secrets)
+          for (const { revision, settings } of revisions) {
+            const callback = yield* adapter.makeCallback({
+              identity,
+              execution: settings.execution,
+              callbackSecrets,
+            });
+            if (callback !== undefined) candidates.push({ revision, callback });
+          }
+        if (candidates.length === 0 && secrets.length > 0)
+          return yield* new ProviderCallbackError({ code: "unknown_instance" });
+        return yield* decodeCandidates(input.callback, candidates);
+      }).pipe(
+        Effect.provide(context),
         Effect.mapError((error) =>
           error instanceof ProviderCallbackError
             ? error
@@ -106,21 +118,20 @@ export const ProviderCallbacksLive = Layer.effect(
         ),
       );
     return {
-      decode: (input) => authenticate(input).pipe(Effect.map(({ result }) => result)),
+      decode: (input) => bounded(authenticate(input).pipe(Effect.map(({ result }) => result))),
       ingest: (input) =>
-        Effect.gen(function* () {
-          const { result, events } = yield* authenticate(input);
-          if (result._tag !== "Events")
-            return yield* new ProviderCallbackError({ code: "invalid" });
-          yield* ingestEvents(config, input.providerInstanceId, events).pipe(
-            Effect.provideService(SqlClient.SqlClient, sql),
-            Effect.provideService(Queue, queue),
-            Effect.provideService(PgClient.PgClient, pg),
-            Effect.provideService(DeliveryOwner, owner),
-            Effect.mapError(() => new ProviderCallbackError({ code: "temporarily_unavailable" })),
-          );
-          yield* count("callback", "ingested");
-        }),
+        bounded(
+          Effect.gen(function* () {
+            const { result, events } = yield* authenticate(input);
+            if (result._tag !== "Events")
+              return yield* new ProviderCallbackError({ code: "invalid" });
+            yield* ingestEvents(config, input.providerInstanceId, events).pipe(
+              Effect.provide(context),
+              Effect.mapError(() => new ProviderCallbackError({ code: "temporarily_unavailable" })),
+            );
+            yield* count("callback", "ingested");
+          }),
+        ),
     };
   }),
 );

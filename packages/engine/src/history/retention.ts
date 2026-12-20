@@ -3,6 +3,7 @@ import { SqlClient } from "effect/sql";
 import { rows } from "../database/query.js";
 import { transaction } from "../database/transaction.js";
 
+// Returns the number of selected events, so a full batch tells the caller to continue.
 export const cleanupEvents = (time: Date, retentionDays: number) =>
   transaction(
     Effect.gen(function* () {
@@ -17,13 +18,19 @@ export const cleanupEvents = (time: Date, retentionDays: number) =>
       AND (n.event_id IS NULL OR (n.state = 'delivered' AND n.delivered_at < ${cutoff}))
     ORDER BY e.project_id,e.stream_sequence LIMIT 1000`,
       );
-      // This transaction never acquires domain locks after taking stream locks.
-      for (const project of [...new Set(candidates.map((event) => event.project_id))].sort())
-        yield* sql`SELECT project_id FROM otp_router.project_streams WHERE project_id = ${project} FOR UPDATE`;
-      for (const event of candidates) {
-        yield* sql`UPDATE otp_router.project_streams SET floor = GREATEST(floor,COALESCE((SELECT stream_sequence FROM otp_router.events WHERE id = ${event.id}),0)) WHERE project_id = ${event.project_id}`;
-        yield* sql`DELETE FROM otp_router.events WHERE id = ${event.id}`;
-      }
-      return candidates;
+      if (candidates.length === 0) return 0;
+      const projects = [...new Set(candidates.map((event) => event.project_id))];
+      // This transaction never acquires domain locks after taking stream locks. Lock in the same
+      // database order as event publication, in a statement before the one that reads the floors.
+      yield* sql`SELECT project_id FROM otp_router.project_streams WHERE ${sql.in("project_id", projects)} ORDER BY project_id FOR UPDATE`;
+      yield* sql`
+    WITH deleted AS (
+      DELETE FROM otp_router.events WHERE ${sql.in(
+        "id",
+        candidates.map((event) => event.id),
+      )} RETURNING project_id,stream_sequence
+    ), floors AS (SELECT project_id,max(stream_sequence) AS floor FROM deleted GROUP BY project_id)
+    UPDATE otp_router.project_streams s SET floor = GREATEST(s.floor,f.floor) FROM floors f WHERE s.project_id = f.project_id`;
+      return candidates.length;
     }),
   );

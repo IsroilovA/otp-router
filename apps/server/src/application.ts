@@ -2,11 +2,10 @@ import { createServer, type Server } from "node:http";
 import { Effect, Fiber, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
-import { makeEngineLayer, EngineControl, engineMetrics } from "@otp-router/engine";
+import { EngineControl, engineMetrics } from "@otp-router/engine";
 import {
   ApplicationConfigurationError,
-  loadConfiguration,
-  type ConfigurationInput,
+  type loadConfiguration,
   type Settings,
 } from "./config/config.js";
 import { makeApplicationHttpLayer } from "./http/transport.js";
@@ -57,6 +56,7 @@ const healthServer = (config: Settings, ready: () => boolean, makeServer: () => 
       ),
     );
   });
+// The caller supplies engine services, scope, and process lifecycle.
 export const serveApplication = (config: Effect.Success<ReturnType<typeof loadConfiguration>>) =>
   Effect.gen(function* () {
     const engine = yield* EngineControl;
@@ -68,7 +68,8 @@ export const serveApplication = (config: Effect.Success<ReturnType<typeof loadCo
       }),
     );
     const makeServer = () => {
-      const server = createServer();
+      // Bodies are small; Node's five-minute default lets slow clients hold connections.
+      const server = createServer({ headersTimeout: 10_000, requestTimeout: 30_000 });
       servers.push(server);
       return server;
     };
@@ -107,13 +108,4 @@ export const serveApplication = (config: Effect.Success<ReturnType<typeof loadCo
     );
     yield* Effect.logInfo("router_ready");
     return yield* Effect.never;
-  });
-// The caller supplies platform services, scope, and process lifecycle.
-export const makeApplication = (entry: ConfigurationInput) =>
-  Effect.gen(function* () {
-    const config = yield* loadConfiguration(entry);
-    const resources = yield* Layer.build(
-      makeEngineLayer({ configuration: config.engine, databaseUrl: config.settings.databaseUrl }),
-    );
-    return yield* serveApplication(config).pipe(Effect.provide(resources));
   });

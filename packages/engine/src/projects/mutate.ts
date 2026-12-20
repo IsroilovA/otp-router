@@ -6,6 +6,7 @@ import { SqlClient } from "effect/sql";
 import type { RuntimeConfiguration } from "../config/config.js";
 import { canonical } from "../crypto.js";
 import { rows } from "../database/query.js";
+import { decodeRequest } from "../requests/input.js";
 import { DomainError } from "../errors.js";
 import {
   AdminRequest,
@@ -113,9 +114,7 @@ const changeProject = (
   });
 export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminRequest.Type) =>
   Effect.gen(function* () {
-    const request = yield* Schema.decodeEffect(AdminRequest)(input, {
-      onExcessProperty: "error",
-    }).pipe(Effect.mapError(() => new DomainError({ code: "invalid_request" })));
+    const request = yield* decodeRequest(AdminRequest, input);
     const { actorId, key, command } = request;
     // Current ceilings apply even to an old receipt. No mutation or audit on replay.
     const permissions = yield* authorizeCommand(config, actorId, command);

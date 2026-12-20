@@ -34,7 +34,7 @@ export const prepareRoute = (
       projectId,
       recipient,
       locale,
-      permitted: resolved.providers.map(({ instance }) => instance.id),
+      permitted: resolved.providers.map(({ step }) => step.instanceId),
       selectorId: policy.selectorId,
     });
     const locales = yield* Schema.decodeEffect(Schema.Array(LocaleSchema))([
@@ -42,18 +42,16 @@ export const prepareRoute = (
     ]);
     const providers = yield* Effect.forEach(route.providerInstanceIds, (id) =>
       Effect.gen(function* () {
-        const entry = resolved.providers.find(({ instance }) => instance.id === id);
+        const entry = resolved.providers.find(({ step }) => step.instanceId === id);
         if (entry === undefined) return yield* new DomainError({ code: "delivery_unavailable" });
-        const { instance } = entry;
-        if (instance.data.kind !== "instance")
-          return yield* Effect.die(new Error("Invalid instance"));
+        const { step, settings } = entry;
         const provider = yield* constructProvider(entry.prepared);
         const template = yield* provider
           .resolveTemplate(locales)
           .pipe(Effect.mapError(() => new DomainError({ code: "delivery_unavailable" })));
         return {
           providerInstanceId: id,
-          label: instance.data.settings.label,
+          label: settings.label,
           pluginId: provider.pluginId,
           contractVersion: provider.contractVersion,
           channel: provider.channel,
@@ -61,30 +59,27 @@ export const prepareRoute = (
           template: template.template,
           sendTimeoutMs: provider.sendTimeoutMs,
           minDeliveryWindowMs: provider.constraints.minDeliveryWindowMs,
-          accountId: instance.data.accountId,
-          instanceRevision: instance.configuration_revision,
-          executionSettings: instance.data.settings,
+          accountId: step.accountId,
+          instanceRevision: step.revision,
+          executionSettings: settings,
           minCodeLength: provider.constraints.minCodeLength,
           maxCodeLength: provider.constraints.maxCodeLength,
           grantId: entry.grantId,
-          accountEpoch: entry.accountEpoch,
-          instanceEpoch: instance.epoch,
+          accountEpoch: step.accountEpoch,
+          instanceEpoch: step.instanceEpoch,
           manualSelectionAllowed: policy.manualProviderIds.includes(id),
         };
       }),
     );
-    const saved: PreparedRoute = {
+    const prepared: PreparedRoute = {
       policyId: input.policyId,
       policyRevision: resolved.revision,
       policyEpoch: resolved.epoch,
       policyGrantId: resolved.grantId,
       policy,
-      maxSends: policy.maxSends,
-      resendCooldownSeconds: policy.resendCooldownSeconds,
-      manualSelectionEnabled: policy.manualSelectionEnabled,
       providers,
     };
-    return { saved };
+    return prepared;
   }).pipe(Effect.scoped);
 const selectRoute = (
   config: RuntimeConfiguration,

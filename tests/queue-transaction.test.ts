@@ -391,7 +391,7 @@ describe("transaction-local queue integration", () => {
                   FROM otp_router.schema_identity WHERE singleton`,
             ),
           ),
-        ).toEqual({ baseline: "runtime-model-v6", has_migration_history: false });
+        ).toEqual({ baseline: "runtime-model-v7", has_migration_history: false });
       } finally {
         await Promise.all(runtimes.map((runtime) => runtime.close()));
       }

@@ -5,10 +5,10 @@ import { IntegrationReference } from "../delivery/input.js";
 import { Effect, Layer, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { rows } from "../database/query.js";
+import { transaction } from "../database/transaction.js";
 import { RouterConfig } from "../config/runtime.js";
 import { DomainError } from "../errors.js";
 import { digest, equalDigest, type CryptoConfig } from "../crypto.js";
-import { findProjectOperation } from "../delivery/store.js";
 import { DeliveryHistory, HistoryEvent, PageInput } from "./contracts.js";
 
 const Cursor = Schema.Struct({
@@ -116,7 +116,7 @@ export const DeliveryHistoryLive = Layer.effect(
       Schema.decodeEffect(PageInput)(input).pipe(
         Effect.mapError(invalid),
         Effect.andThen(
-          sql.withTransaction(
+          transaction(
             assertCapabilities(config).pipe(
               Effect.andThen(requireAccess(project, principalId)),
               Effect.andThen(effect),
@@ -140,52 +140,50 @@ export const DeliveryHistoryLive = Layer.effect(
           project,
           principalId,
           input,
-          sql.withTransaction(
-            Effect.gen(function* () {
-              const filter = JSON.stringify([input.operationId ?? null, input.attemptId ?? null]);
-              const { after, ceiling } = yield* readWindow(config.settings.crypto, project, {
-                input,
-                filter,
-                feed: true,
-              });
-              const limit = input.limit ?? 100;
-              const validId = Schema.is(Schema.String.check(Schema.isUUID()));
-              const operationFilter =
-                input.operationId === undefined
-                  ? sql``
-                  : validId(input.operationId)
-                    ? sql`AND operation_id = ${input.operationId}`
-                    : sql`AND false`;
-              const attemptFilter =
-                input.attemptId === undefined
-                  ? sql``
-                  : validId(input.attemptId)
-                    ? sql`AND subject_id = ${input.attemptId}`
-                    : sql`AND false`;
-              const found = yield* rows(
-                Schema.Struct({
-                  body: Schema.fromJsonString(HistoryEvent),
-                  stream_sequence: Schema.String,
-                }),
-                sql`SELECT body,stream_sequence::text FROM otp_router.events WHERE project_id = ${project} AND stream_sequence > ${after}::bigint AND stream_sequence <= ${ceiling}::bigint ${operationFilter} ${attemptFilter} ORDER BY stream_sequence LIMIT ${limit + 1}`,
-              );
-              const page = found.slice(0, limit),
-                hasMore = found.length > limit;
-              const next = hasMore ? (page.at(-1)?.stream_sequence ?? after) : ceiling;
-              return {
-                events: page.map((event) => event.body),
-                hasMore,
-                highWaterMark: ceiling,
-                reconciliationDays: config.settings.historyRetentionDays,
-                nextCursor: encodeCursor(config.settings.crypto, {
-                  project: project,
-                  filter: filter,
-                  after: next,
-                  ceiling: ceiling,
-                }),
-              };
-            }),
-          ),
+          Effect.gen(function* () {
+            const filter = JSON.stringify([input.operationId ?? null, input.attemptId ?? null]);
+            const { after, ceiling } = yield* readWindow(config.settings.crypto, project, {
+              input,
+              filter,
+              feed: true,
+            });
+            const limit = input.limit ?? 100;
+            const validId = Schema.is(Schema.String.check(Schema.isUUID()));
+            const operationFilter =
+              input.operationId === undefined
+                ? sql``
+                : validId(input.operationId)
+                  ? sql`AND operation_id = ${input.operationId}`
+                  : sql`AND false`;
+            const attemptFilter =
+              input.attemptId === undefined
+                ? sql``
+                : validId(input.attemptId)
+                  ? sql`AND subject_id = ${input.attemptId}`
+                  : sql`AND false`;
+            const found = yield* rows(
+              Schema.Struct({
+                body: Schema.fromJsonString(HistoryEvent),
+                stream_sequence: Schema.String,
+              }),
+              sql`SELECT body,stream_sequence::text FROM otp_router.events WHERE project_id = ${project} AND stream_sequence > ${after}::bigint AND stream_sequence <= ${ceiling}::bigint ${operationFilter} ${attemptFilter} ORDER BY stream_sequence LIMIT ${limit + 1}`,
+            );
+            const page = found.slice(0, limit),
+              hasMore = found.length > limit;
+            const next = hasMore ? (page.at(-1)?.stream_sequence ?? after) : ceiling;
+            return {
+              events: page.map((event) => event.body),
+              hasMore,
+              highWaterMark: ceiling,
+              reconciliationDays: config.settings.historyRetentionDays,
+              nextCursor: encodeCursor(config.settings.crypto, {
+                project: project,
+                filter: filter,
+                after: next,
+                ceiling: ceiling,
+              }),
+            };
+          }),
         ),
       attempt: (project, id, principalId) =>
         wrap(
@@ -211,7 +209,18 @@ export const DeliveryHistoryLive = Layer.effect(
           principalId,
           input,
           Effect.gen(function* () {
-            const operation = yield* findProjectOperation(project, operationId);
+            if (!Schema.is(Schema.String.check(Schema.isUUID()))(operationId))
+              return yield* new DomainError({ code: "operation_not_found" });
+            const operation = (yield* rows(
+              Schema.Struct({
+                id: Schema.String,
+                terminal_at: Schema.NullOr(Schema.Date),
+                history_updated_at: Schema.Date,
+              }),
+              sql`SELECT id,terminal_at,history_updated_at FROM otp_router.delivery_operations WHERE id = ${operationId} AND project_id = ${project}`,
+            ))[0];
+            if (operation === undefined)
+              return yield* new DomainError({ code: "operation_not_found" });
             const filter = `attempts:${operationId}`;
             const { after, ceiling } = yield* readWindow(config.settings.crypto, project, {
               input,

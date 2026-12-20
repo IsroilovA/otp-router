@@ -1,5 +1,9 @@
 import { defineConfig } from "@otp-router/server/config";
-import { MetaProvider, PlayMobileProvider, TelegramProvider } from "@otp-router/engine/providers";
+import {
+  makeTelegramDefinition,
+  MetaProvider,
+  PlayMobileProvider,
+} from "@otp-router/engine/providers";
 
 const required = (name: string): string => {
   const value = process.env[name];
@@ -31,10 +35,24 @@ export default defineConfig({
       administration: {
         principalIds: ["backend"],
         administrators: {
-          admin: {
-            runtimeActions: ["read", "manage", "rotate", "policy", "assign", "audit"],
+          // Holds provider credentials but cannot change where or how they are used.
+          credentials: {
+            runtimeActions: ["read", "rotate", "audit"],
             resourceIds: [],
-            resourcePrefixes: ["demo", "fake", "login"],
+            resourcePrefixes: ["demo"],
+            actions: [],
+            projectIds: [],
+            creationPrefixes: [],
+            grantablePrincipalIds: [],
+            editableSettings: [],
+            sendLimit15mCeiling: 1,
+            sendLimit24hCeiling: 1,
+            mayDisableAuthorization: false,
+          },
+          admin: {
+            runtimeActions: ["read", "manage", "policy", "assign", "audit"],
+            resourceIds: [],
+            resourcePrefixes: ["demo"],
             actions: [
               "create",
               "read",
@@ -51,8 +69,8 @@ export default defineConfig({
             creationPrefixes: ["demo"],
             grantablePrincipalIds: ["backend"],
             editableSettings: ["authorizationRequired", "sendLimit15m", "sendLimit24h"],
-            sendLimit15mCeiling: 1000000,
-            sendLimit24hCeiling: 1000000,
+            sendLimit15mCeiling: 100,
+            sendLimit24hCeiling: 1_000,
             mayDisableAuthorization: true,
           },
         },
@@ -61,11 +79,20 @@ export default defineConfig({
       deploymentSendLimit15m: 100,
       deploymentSendLimit24h: 1_000,
     },
-    adapters: [TelegramProvider, MetaProvider, PlayMobileProvider],
+    adapters: [
+      makeTelegramDefinition({
+        callbackBaseUrl: required("OTP_ROUTER_TELEGRAM_CALLBACK_BASE_URL"),
+      }),
+      MetaProvider,
+      PlayMobileProvider,
+    ],
   },
   settings: {
     databaseUrl: required("DATABASE_URL"),
-    administrators: [{ id: "admin", keys: [required("OTP_ROUTER_ADMIN_KEY")] }],
+    administrators: [
+      { id: "admin", keys: [required("OTP_ROUTER_ADMIN_KEY")] },
+      { id: "credentials", keys: [required("OTP_ROUTER_CREDENTIALS_KEY")] },
+    ],
     principals: [{ id: "backend", keys: [required("OTP_ROUTER_API_KEY")] }],
     host: process.env["OTP_ROUTER_HOST"] ?? "127.0.0.1",
     internalHost: process.env["OTP_ROUTER_INTERNAL_HOST"] ?? "127.0.0.1",
