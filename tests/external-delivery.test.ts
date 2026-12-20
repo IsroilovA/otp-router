@@ -1,8 +1,7 @@
 import type { FixtureConfiguration as Configuration } from "./fixture.js";
 import { recoverDispatches } from "../packages/engine/src/delivery/recovery.js";
 import { cleanup } from "../packages/engine/src/maintenance.js";
-import { makeWebHandler } from "../apps/server/src/http/transport.js";
-import { WebhookError } from "../apps/server/src/http/callbacks/contracts.js";
+import { testWebHandler } from "./http.js";
 import { randomUUID } from "node:crypto";
 import { Effect, Layer, Logger, Schema } from "effect";
 import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -785,22 +784,12 @@ describe("independent durable external code delivery", () => {
   it("authenticates external HTTP endpoints and wires prepare, submit and close", async () => {
     const h = app(),
       apiKey = "external-test-key-with-at-least-thirty-two-bytes";
-    const web = makeWebHandler(
+    const web = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey] }],
       },
-      {
-        projects: h.projects,
-        runtime: h.runtime,
-        router: h.router,
-        delivery: h.delivery,
-        history: h.history,
-        webhooks: {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.void,
-        },
-      },
+      h,
     );
     const post = (path: string, input: object, authorized = true) =>
       web.handler(

@@ -1,5 +1,3 @@
-import { RuntimeAdministration } from "@otp-router/engine/runtime";
-import { Projects } from "@otp-router/engine/projects";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { NodeHttpServer } from "@effect/platform-node";
@@ -7,17 +5,13 @@ import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createClient, type OtpRouterClient } from "@otp-router/client";
-import { Router } from "@otp-router/engine/challenges";
-import { Delivery } from "@otp-router/engine/delivery";
-import { DeliveryHistory } from "@otp-router/engine/history";
 import {
   FakeProvider,
   ProviderInstance,
   ProviderInstanceIdSchema,
   type ProviderSendInput,
 } from "@otp-router/engine/providers";
-import { makeHttpApiLayer } from "../apps/server/src/http/transport.js";
-import { WebhookError, WebhookHandler } from "../apps/server/src/http/callbacks/contracts.js";
+import { testHttpLayer } from "./http.js";
 import { dispatch } from "../packages/engine/src/delivery/dispatch.js";
 import { deliveryQueue, DeliveryJob } from "../packages/engine/src/queue/contracts.js";
 import {
@@ -141,23 +135,12 @@ beforeAll(async () => {
   });
   scope = await Effect.runPromise(Scope.make());
   const server = createServer();
-  const api = makeHttpApiLayer({
-    administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
-    principals: [{ id: "backend", keys: [bearerToken] }],
-  }).pipe(
-    HttpRouter.provideRequest(
-      Layer.mergeAll(
-        Layer.succeed(Projects, runtime.projects),
-        Layer.succeed(RuntimeAdministration, runtime.runtime),
-        Layer.succeed(Router, runtime.router),
-        Layer.succeed(Delivery, runtime.delivery),
-        Layer.succeed(DeliveryHistory, runtime.history),
-        Layer.succeed(WebhookHandler, {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        }),
-      ),
-    ),
+  const api = testHttpLayer(
+    {
+      administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
+      principals: [{ id: "backend", keys: [bearerToken] }],
+    },
+    runtime,
   );
   await Effect.runPromise(
     Layer.build(

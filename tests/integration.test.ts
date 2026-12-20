@@ -5,7 +5,10 @@ import { callbackIdentity } from "../packages/engine/src/delivery/correlation.js
 import { makeTelegramDefinition } from "../packages/engine/src/providers/telegram.js";
 import type { HttpRequest } from "../packages/engine/src/providers/transport.js";
 import { ageAdmission } from "./fixture.js";
-import { ProviderCallbacksLive } from "../packages/engine/src/delivery/provider-callbacks.js";
+import {
+  ProviderCallbacks,
+  ProviderCallbacksLive,
+} from "../packages/engine/src/delivery/provider-callbacks.js";
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Cause, Context, Effect, Exit, Layer, Schema } from "effect";
@@ -30,9 +33,7 @@ import { ingestEvents } from "../packages/engine/src/delivery/callbacks.js";
 import { requestDelivery } from "../packages/engine/src/challenges/deliver.js";
 import { dispatch, dispatchGate } from "../packages/engine/src/delivery/dispatch.js";
 import { recordOutcome } from "../packages/engine/src/delivery/outcomes.js";
-import { makeWebHandler } from "../apps/server/src/http/transport.js";
-import { WebhookError, WebhookHandler } from "../apps/server/src/http/callbacks/contracts.js";
-import { WebhooksLive } from "../apps/server/src/http/callbacks/service.js";
+import { testWebHandler } from "./http.js";
 import {
   ProviderContractVersion,
   ProviderInstance,
@@ -276,7 +277,7 @@ const configuration = {
 
 let postgres: PostgresFixture | undefined;
 let runtime: IntegrationRuntime | undefined;
-let web: ReturnType<typeof makeWebHandler> | undefined;
+let web: ReturnType<typeof testWebHandler> | undefined;
 
 const currentRuntime = (): IntegrationRuntime => {
   if (runtime === undefined) throw new Error("Integration runtime is not initialized");
@@ -526,22 +527,12 @@ beforeAll(async () => {
   postgres = await startPostgres();
   try {
     runtime = await startRuntime(postgres.databaseUrl, configuration);
-    web = makeWebHandler(
+    web = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey] }],
       },
-      {
-        projects: runtime.projects,
-        runtime: runtime.runtime,
-        router: runtime.router,
-        delivery: runtime.delivery,
-        history: runtime.history,
-        webhooks: {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        },
-      },
+      runtime,
     );
   } catch (error) {
     await postgres.close();
@@ -605,25 +596,15 @@ describe("PostgreSQL integration", () => {
 
   it("preserves idempotent replay while application API keys rotate", async () => {
     const nextApiKey = "integration-next-api-key-that-is-at-least-32-bytes";
-    const dependencies = {
-      projects: currentRuntime().projects,
-      runtime: currentRuntime().runtime,
-      router: currentRuntime().router,
-      delivery: currentRuntime().delivery,
-      history: currentRuntime().history,
-      webhooks: {
-        handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-      },
-    };
-    const overlap = makeWebHandler(
+    const dependencies = currentRuntime();
+    const overlap = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey, nextApiKey] }],
       },
       dependencies,
     );
-    const afterRotation = makeWebHandler(
+    const afterRotation = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [nextApiKey] }],
@@ -2533,26 +2514,19 @@ describe("PostgreSQL integration", () => {
         ],
       ]),
     };
-    const webhooks = await harness.run(
-      WebhookHandler.pipe(
-        Effect.provide(WebhooksLive.pipe(Layer.provide(ProviderCallbacksLive))),
+    const callbacks = await harness.run(
+      ProviderCallbacks.pipe(
+        Effect.provide(ProviderCallbacksLive),
         Effect.provideService(RouterConfig, configuration),
         Effect.scoped,
       ),
     );
-    const server = makeWebHandler(
+    const server = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [apiKey] }],
       },
-      {
-        projects: harness.projects,
-        runtime: harness.runtime,
-        router: harness.router,
-        delivery: harness.delivery,
-        history: harness.history,
-        webhooks,
-      },
+      { ...harness, callbacks },
     );
     try {
       const response = await server.handler(

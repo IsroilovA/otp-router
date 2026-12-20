@@ -25,8 +25,7 @@ import { cleanup } from "../packages/engine/src/maintenance.js";
 import { recoverDispatches } from "../packages/engine/src/delivery/recovery.js";
 import { DeliveryJob, deliveryQueue } from "../packages/engine/src/queue/contracts.js";
 import { rows } from "../packages/engine/src/database/query.js";
-import { makeWebHandler } from "../apps/server/src/http/transport.js";
-import { WebhookError } from "../apps/server/src/http/callbacks/contracts.js";
+import { testWebHandler } from "./http.js";
 import {
   startPostgres,
   startRuntime,
@@ -496,22 +495,12 @@ describe("project isolation and authorization", () => {
       }),
     );
     const keyValue = "service-principal-secret-with-at-least-32-bytes";
-    const web = makeWebHandler(
+    const web = testWebHandler(
       {
         administrators: [{ id: "admin", keys: ["admin-test-credential-with-at-least-32-bytes"] }],
         principals: [{ id: "backend", keys: [keyValue] }],
       },
-      {
-        projects: app().projects,
-        runtime: app().runtime,
-        router: app().router,
-        delivery: app().delivery,
-        history: app().history,
-        webhooks: {
-          handshake: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-          ingest: () => Effect.fail(new WebhookError({ code: "unknown_instance" })),
-        },
-      },
+      app(),
     );
     try {
       const denied = await web.handler(
