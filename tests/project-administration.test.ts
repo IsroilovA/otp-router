@@ -426,6 +426,20 @@ it("enforces literal scopes, actions, editable fields, principal ceilings and th
   expect(permitted.body.revision).toBe(2);
   const page = await Effect.runPromise(app().projects.list("limited", { limit: 1 }));
   expect(page.projects.map((p) => p.id)).toEqual(["alpha_new"]);
+  // Each listed project carries its own active grants, including none after revocation.
+  const revoked = await createProject("alpha_revoked");
+  for (const [index, principalId] of ["alternate", "backend"].entries())
+    await administer({
+      action: "revoke",
+      projectId: revoked.body.id,
+      expectedRevision: index + 1,
+      principalId,
+    });
+  const listed = await Effect.runPromise(app().projects.list("limited", {}));
+  expect(listed.projects.map((p) => [p.id, p.grants.map((g) => g.principalId)])).toEqual([
+    ["alpha_new", ["alternate", "backend"]],
+    ["alpha_revoked", []],
+  ]);
   await expect(Effect.runPromise(app().projects.get("limited", "alpha"))).rejects.toMatchObject({
     code: "admin_forbidden",
   });

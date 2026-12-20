@@ -8,7 +8,7 @@ import { DomainError } from "../errors.js";
 import { AdminEvent, PageInput, Projects } from "./contracts.js";
 import { mutateProject } from "./mutate.js";
 import { authorizeAdmin, scoped } from "./permissions.js";
-import { lockProject, projectSnapshot } from "./store.js";
+import { lockProject, projectSnapshot, projectSnapshots } from "./store.js";
 
 export const ProjectsLive = Layer.effect(
   Projects,
@@ -34,39 +34,34 @@ export const ProjectsLive = Layer.effect(
       mutate: (request) => run(mutateProject(config, request)),
       get: (actorId, projectId) =>
         read(
-          sql.withTransaction(
-            Effect.gen(function* () {
-              yield* authorizeAdmin(config, actorId, "read", projectId);
-              yield* lockProject(projectId);
-              return yield* projectSnapshot(projectId);
-            }),
-          ),
+          Effect.gen(function* () {
+            yield* authorizeAdmin(config, actorId, "read", projectId);
+            yield* lockProject(projectId);
+            return yield* projectSnapshot(projectId);
+          }),
         ),
       list: (actorId, input) =>
         read(
-          sql.withTransaction(
-            Effect.gen(function* () {
-              const permissions = yield* authorizeAdmin(config, actorId, "list");
-              const page = yield* pageInput(input);
-              const limit = page.limit ?? 100;
-              // Literal prefix comparison: SQL LIKE wildcards have no permission meaning.
-              const found = yield* rows(
-                Schema.Struct({ id: Schema.String }),
-                sql`SELECT id FROM otp_router.projects WHERE id > ${page.cursor ?? ""} AND (id IN (SELECT jsonb_array_elements_text(${JSON.stringify(permissions.projectIds)}::jsonb)) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${JSON.stringify(permissions.creationPrefixes)}::jsonb) p(prefix) WHERE starts_with(id,p.prefix))) ORDER BY id LIMIT ${limit + 1}`,
-              );
-              const projects = [];
-              for (const row of found.slice(0, limit)) {
-                if (!scoped(permissions, row.id))
-                  return yield* new DomainError({ code: "admin_forbidden" });
-                yield* lockProject(row.id);
-                projects.push(yield* projectSnapshot(row.id));
-              }
-              return {
-                projects,
-                nextCursor: found.length > limit ? (projects.at(-1)?.id ?? null) : null,
-              };
-            }),
-          ),
+          Effect.gen(function* () {
+            const permissions = yield* authorizeAdmin(config, actorId, "list");
+            const page = yield* pageInput(input);
+            const limit = page.limit ?? 100;
+            // Literal prefix comparison: SQL LIKE wildcards have no permission meaning.
+            const found = yield* rows(
+              Schema.Struct({ id: Schema.String }),
+              sql`SELECT id FROM otp_router.projects WHERE id > ${page.cursor ?? ""} AND (id IN (SELECT jsonb_array_elements_text(${JSON.stringify(permissions.projectIds)}::jsonb)) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${JSON.stringify(permissions.creationPrefixes)}::jsonb) p(prefix) WHERE starts_with(id,p.prefix))) ORDER BY id LIMIT ${limit + 1}`,
+            );
+            const ids = found.slice(0, limit).map((row) => row.id);
+            if (!ids.every((id) => scoped(permissions, id)))
+              return yield* new DomainError({ code: "admin_forbidden" });
+            // Every shared lock precedes the statement that reads the snapshots.
+            for (const id of ids) yield* lockProject(id);
+            const projects = ids.length === 0 ? [] : yield* projectSnapshots(ids);
+            return {
+              projects,
+              nextCursor: found.length > limit ? (projects.at(-1)?.id ?? null) : null,
+            };
+          }),
         ),
       audit: (actorId, projectId, input) =>
         read(
