@@ -17,9 +17,7 @@ import { lockQuotas } from "./quotas.js";
 
 export const lockProjectSends = (projectId: string) =>
   lockProject(projectId).pipe(
-    Effect.andThen(
-      lockQuotas([{ scope: "project", scopeId: projectId, kind: "send", maximum: 1, windowMs: 1 }]),
-    ),
+    Effect.andThen(lockQuotas([{ scope: "project", scopeId: projectId }])),
   );
 export const projectBlock = (projectId: string) =>
   Effect.gen(function* () {

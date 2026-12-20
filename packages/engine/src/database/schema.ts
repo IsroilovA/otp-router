@@ -259,20 +259,15 @@ export const createSchema = Effect.gen(function* () {
   yield* sql`CREATE INDEX receipts_operation ON otp_router.request_receipts(operation_id)`;
   yield* sql`CREATE INDEX receipts_retention ON otp_router.request_receipts(retain_until)`;
   // Quota facts have their own lifetime. They deliberately do not reference domain history.
-  yield* sql`CREATE TABLE otp_router.quota_events (
-    event_id uuid NOT NULL, kind text NOT NULL CHECK (kind IN ('create','send','guess','admission')),
-    occurred_at timestamptz NOT NULL, PRIMARY KEY (event_id,kind)
-  )`;
-  yield* sql`CREATE TABLE otp_router.quota_allocations (
-    scope text NOT NULL CHECK (scope IN ('recipient','project','instance','account','shared','deployment')),
-    scope_id text NOT NULL, event_id uuid NOT NULL, kind text NOT NULL,
+  yield* sql`CREATE TABLE otp_router.quota_usage (
+    scope text NOT NULL CHECK (scope IN ('recipient','project','shared','deployment')),
+    scope_id text NOT NULL, kind text NOT NULL CHECK (kind IN ('create','send','guess','admission')),
+    event_id uuid NOT NULL, occurred_at timestamptz NOT NULL,
     PRIMARY KEY (scope,scope_id,kind,event_id),
-    FOREIGN KEY (event_id,kind) REFERENCES otp_router.quota_events(event_id,kind) ON DELETE CASCADE,
     CHECK ((scope = 'deployment') = (scope_id = ''))
   )`;
-  yield* sql`CREATE INDEX quota_window ON otp_router.quota_events(kind,occurred_at,event_id)`;
-  yield* sql`CREATE INDEX quota_retention ON otp_router.quota_events(occurred_at)`;
-  yield* sql`CREATE INDEX quota_allocations_event ON otp_router.quota_allocations(event_id,kind)`;
+  yield* sql`CREATE INDEX quota_window ON otp_router.quota_usage(scope,scope_id,kind,occurred_at)`;
+  yield* sql`CREATE INDEX quota_retention ON otp_router.quota_usage(occurred_at)`;
   yield* sql`CREATE TABLE otp_router.provider_restrictions(provider_instance_id text PRIMARY KEY,retry_at timestamptz NOT NULL)`;
   yield* sql`CREATE TABLE otp_router.deployment_identity(singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),deployment_id text NOT NULL,recipient_key_fingerprint text NOT NULL)`;
   yield* runtimeProjectSchema;

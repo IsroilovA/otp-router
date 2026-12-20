@@ -975,7 +975,7 @@ it("atomically enforces a project's final send allowance while another project r
     const usage = await limited.run(
       rows(
         Schema.Struct({ identity: Schema.String, count: Schema.Int }),
-        limited.pg`SELECT 'project:' || scope_id AS identity,count(*)::int AS count FROM otp_router.quota_allocations WHERE kind = 'send' AND scope = 'project' AND scope_id IN ('alpha','beta') GROUP BY scope_id ORDER BY scope_id`,
+        limited.pg`SELECT 'project:' || scope_id AS identity,count(*)::int AS count FROM otp_router.quota_usage WHERE kind = 'send' AND scope = 'project' AND scope_id IN ('alpha','beta') GROUP BY scope_id ORDER BY scope_id`,
       ),
     );
     expect(usage).toEqual([
@@ -1406,13 +1406,11 @@ it("retains scoped send usage after history deletion and releases it only after 
     expect(
       await h.run(
         rows(
-          Schema.Struct({ facts: Schema.Int, allocations: Schema.Int }),
-          h.pg`
-      SELECT (SELECT count(*)::int FROM otp_router.quota_events WHERE event_id = ${work.attemptId} AND kind = 'send') AS facts,
-        (SELECT count(*)::int FROM otp_router.quota_allocations WHERE event_id = ${work.attemptId} AND kind = 'send') AS allocations`,
+          Schema.Struct({ scope: Schema.String }),
+          h.pg`SELECT scope FROM otp_router.quota_usage WHERE event_id = ${work.attemptId} AND kind = 'send' ORDER BY scope`,
         ),
       ),
-    ).toEqual([{ facts: 1, allocations: 6 }]);
+    ).toEqual(["deployment", "project", "recipient", "shared"].map((scope) => ({ scope })));
     await Effect.runPromise(h.delivery.create(request("alpha", input("+998901234568"))));
     const blocked = await job();
     await h.run(dispatch(h.configuration, blocked));
@@ -1425,14 +1423,14 @@ it("retains scoped send usage after history deletion and releases it only after 
       diagnosticCode: "rate_limited",
     });
     await h.run(
-      h.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE event_id = ${work.attemptId} AND kind = 'send'`,
+      h.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE event_id = ${work.attemptId} AND kind = 'send'`,
     );
     await h.run(cleanup(h.configuration));
     expect(
       await h.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          h.pg`SELECT count(*)::int AS count FROM otp_router.quota_allocations WHERE event_id = ${work.attemptId} AND kind = 'send'`,
+          h.pg`SELECT count(*)::int AS count FROM otp_router.quota_usage WHERE event_id = ${work.attemptId} AND kind = 'send'`,
         ),
       ),
     ).toEqual([{ count: 0 }]);

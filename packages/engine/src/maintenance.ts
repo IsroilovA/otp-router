@@ -38,7 +38,7 @@ const cleanupBatch = (config: RuntimeConfiguration) =>
       );
       const quotas = yield* rows(
         Schema.Struct({ deleted: Schema.Int }),
-        sql`DELETE FROM otp_router.quota_events WHERE (event_id,kind) IN (SELECT event_id,kind FROM otp_router.quota_events WHERE occurred_at <= ${new Date(time.getTime() - 86400000)} LIMIT 1000) RETURNING 1 AS deleted`,
+        sql`DELETE FROM otp_router.quota_usage WHERE (scope,scope_id,kind,event_id) IN (SELECT scope,scope_id,kind,event_id FROM otp_router.quota_usage WHERE occurred_at <= ${new Date(time.getTime() - 86400000)} LIMIT 1000) RETURNING 1 AS deleted`,
       );
       const callbacks = yield* rows(
         Schema.Struct({ deleted: Schema.Int }),

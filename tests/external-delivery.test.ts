@@ -169,7 +169,7 @@ const counts = () =>
         sends: Schema.Int,
       }),
       app()
-        .pg`SELECT (SELECT count(*)::int FROM otp_router.delivery_attempts) AS attempts,(SELECT count(*)::int FROM otp_router.delivery_secrets) AS secrets,(SELECT count(*)::int FROM otp_router.request_receipts WHERE code_fingerprint IS NOT NULL) AS fingerprints,(SELECT count(*)::int FROM otp_router.quota_allocations WHERE scope='deployment' AND kind='send') AS sends`,
+        .pg`SELECT (SELECT count(*)::int FROM otp_router.delivery_attempts) AS attempts,(SELECT count(*)::int FROM otp_router.delivery_secrets) AS secrets,(SELECT count(*)::int FROM otp_router.request_receipts WHERE code_fingerprint IS NOT NULL) AS fingerprints,(SELECT count(*)::int FROM otp_router.quota_usage WHERE scope='deployment' AND kind='send') AS sends`,
     ),
   );
 const runQueued = async () => {
@@ -435,7 +435,7 @@ describe("independent durable external code delivery", () => {
     );
     await app().run(
       app()
-        .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+        .pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
     );
     await Effect.runPromise(
       app().delivery.deliver({ ...request({ action: "resend" }), operationId }),
@@ -443,7 +443,7 @@ describe("independent durable external code delivery", () => {
     // Simulate queue delay after admission, without changing the immutable send reservations.
     await app().run(
       app()
-        .pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
+        .pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
     );
     await runQueued();
     const admitted = await Effect.runPromise(
@@ -478,7 +478,7 @@ describe("independent durable external code delivery", () => {
       const prepared = (await prepare()).body.operationId;
       await app().run(
         app()
-          .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+          .pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
       );
       const active = (await prepare()).body.operationId;
       await Effect.runPromise(app().delivery.submitCode(submit(active)));
@@ -539,7 +539,7 @@ describe("independent durable external code delivery", () => {
     await runQueued();
     await app().run(
       app()
-        .pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+        .pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
     );
     // The cooldown ends before expiry, but too late for the provider's request timeout.
     await app().run(
@@ -674,7 +674,7 @@ describe("independent durable external code delivery", () => {
         await Effect.runPromise(h.router.create(request(managedInput)).pipe(Effect.result)),
       ).toMatchObject({ _tag: "Failure", failure: { code: "rate_limited" } });
       await h.run(
-        h.pg`UPDATE otp_router.quota_events SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
+        h.pg`UPDATE otp_router.quota_usage SET occurred_at=clock_timestamp()-interval '31 seconds' WHERE kind='admission'`,
       );
       const managed = await Effect.runPromise(h.router.create(request(managedInput)));
       if (!("operationId" in managed.body)) throw new Error("Managed snapshot missing");

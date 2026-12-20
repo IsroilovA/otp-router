@@ -792,7 +792,7 @@ it("shares allowance consumption across accounts, projects and capabilities with
     await h.run(
       rows(
         Schema.Struct({ count: Schema.Int }),
-        h.pg`SELECT count(*)::int AS count FROM otp_router.quota_allocations WHERE scope = 'shared' AND scope_id = 'r-shared' AND kind = 'send'`,
+        h.pg`SELECT count(*)::int AS count FROM otp_router.quota_usage WHERE scope = 'shared' AND scope_id = 'r-shared' AND kind = 'send'`,
       ),
     ),
   ).toEqual([{ count: 1 }]);
@@ -808,7 +808,7 @@ it("shares allowance consumption across accounts, projects and capabilities with
     await h.run(
       rows(
         Schema.Struct({ count: Schema.Int }),
-        h.pg`SELECT count(*)::int AS count FROM otp_router.quota_allocations WHERE scope = 'shared' AND scope_id = 'r-shared' AND kind = 'send'`,
+        h.pg`SELECT count(*)::int AS count FROM otp_router.quota_usage WHERE scope = 'shared' AND scope_id = 'r-shared' AND kind = 'send'`,
       ),
     ),
   ).toEqual([{ count: 1 }]);

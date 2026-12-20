@@ -628,7 +628,7 @@ it("runs notification workers independently and retains an expiry job for every 
   await harness.run(
     Effect.gen(function* () {
       for (let index = 0; index < 2; index++) {
-        yield* harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`;
+        yield* harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`;
         yield* createChallenge(harness.configuration, {
           principalId: "backend",
           projectId: "demo",

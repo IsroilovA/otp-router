@@ -489,7 +489,7 @@ const waitForChallengeRowWaiter = async (): Promise<void> => {
 const advanceAdmission = () =>
   currentRuntime().run(
     currentRuntime()
-      .pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
+      .pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
   );
 
 const readCode = async (challengeId: string): Promise<string> => {
@@ -578,7 +578,7 @@ describe("PostgreSQL integration", () => {
     );
     expect(rejected).toMatchObject({ _tag: "Failure", failure: { code: "invalid_request" } });
     expect(await count("challenges")).toBe(0);
-    expect(await count("quota_events")).toBe(0);
+    expect(await count("quota_usage")).toBe(0);
     expect(await count("delivery_attempts")).toBe(0);
     const created = await create();
     const challengeId = Schema.decodeUnknownSync(Snapshot)(created.body).challengeId;
@@ -887,7 +887,7 @@ describe("PostgreSQL integration", () => {
       expect(
         await query(
           Counts,
-          "SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind IN ('guess','send')",
+          "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind IN ('guess','send')",
         ),
       ).toEqual([{ count: 0 }]);
 
@@ -1184,7 +1184,7 @@ describe("PostgreSQL integration", () => {
     const challengeId = challengeIdFrom(created);
     const eventId = randomUUID();
     await harness.run(
-      harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${eventId},clock_timestamp()) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'shared','fake-primary',event_id,kind FROM event`,
+      harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('shared','fake-primary','send',${eventId},clock_timestamp())`,
     );
     await harness.run(
       harness.pg`UPDATE otp_router.delivery_operations SET next_user_send_at = clock_timestamp() - interval '1 second' WHERE id IN (SELECT operation_id FROM otp_router.challenges WHERE id::text = ${challengeId})`,
@@ -1219,7 +1219,7 @@ describe("PostgreSQL integration", () => {
     ).toEqual([{ count: 0 }]);
 
     await harness.run(
-      harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '15 minutes 1 second' WHERE event_id = ${eventId}`,
+      harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '15 minutes 1 second' WHERE event_id = ${eventId}`,
     );
     const accepted = await harness.run(
       requestDelivery(config, { ...request, requestId: randomUUID() }),
@@ -1284,7 +1284,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'",
       ),
     ).toEqual([{ count: 2 }]);
   });
@@ -1474,7 +1474,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_allocations WHERE scope = 'deployment' AND kind = 'send'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE scope = 'deployment' AND kind = 'send'",
       ),
     ).toEqual([{ count: 1 }]);
     expect(await count("delivery_attempts")).toBe(1);
@@ -2114,7 +2114,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_allocations WHERE kind = 'send'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'send'",
       ),
     ).toEqual([{ count: 0 }]);
     expect(
@@ -2714,7 +2714,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_allocations WHERE scope = 'deployment' AND kind = 'send'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE scope = 'deployment' AND kind = 'send'",
       ),
     ).toEqual([{ count: 1 }]);
   });
@@ -2731,7 +2731,7 @@ describe("PostgreSQL integration", () => {
       adapters: fixtureAdapters(providers),
     };
     await harness.run(
-      harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${randomUUID()},clock_timestamp()) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'shared','fake-primary',event_id,kind FROM event`,
+      harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('shared','fake-primary','send',${randomUUID()},clock_timestamp())`,
     );
     const created = await createDirect(config, "same-channel-create", {
       ...createInput(),
@@ -2872,7 +2872,7 @@ describe("PostgreSQL integration", () => {
     expect(
       await query(
         Counts,
-        "SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'guess'",
+        "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'guess'",
       ),
     ).toEqual([{ count: 1 }]);
     expect(
@@ -2940,11 +2940,10 @@ describe("PostgreSQL integration", () => {
       }
       expect(
         await query(
-          Schema.Struct({ events: Schema.Int, allocations: Schema.Int }),
-          `SELECT (SELECT count(*)::int FROM otp_router.quota_events WHERE kind = 'guess') AS events,
-          (SELECT count(*)::int FROM otp_router.quota_allocations WHERE kind = 'guess') AS allocations`,
+          Counts,
+          "SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'guess'",
         ),
-      ).toEqual([{ events: expectedUsage, allocations: expectedUsage }]);
+      ).toEqual([{ count: expectedUsage }]);
     },
   );
 
@@ -3284,7 +3283,7 @@ it.each([
     const config = base;
     const exhaust = () =>
       harness.run(
-        harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${randomUUID()},clock_timestamp()) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'shared',${blockedId},event_id,kind FROM event`,
+        harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('shared',${blockedId},'send',${randomUUID()},clock_timestamp())`,
       );
     if (phase === "creation") await exhaust();
     const created = await createDirect(config, `skip-quota-${phase}`);

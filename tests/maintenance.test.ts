@@ -297,13 +297,13 @@ describe("database compatibility and maintenance", () => {
       await harness.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'`,
+          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'`,
         ),
       ),
     ).toEqual([{ count: 1 }]);
 
     await harness.run(
-      harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE kind IN ('create','admission')`,
+      harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '24 hours 1 second' WHERE kind IN ('create','admission')`,
     );
     await harness.run(validateDeploymentIdentity(changed, true));
     await harness.run(validateDeploymentIdentity(changed));
@@ -346,7 +346,7 @@ describe("database compatibility and maintenance", () => {
       await harness.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'`,
+          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'`,
         ),
       ),
     ).toEqual([{ count: 1 }]);
@@ -385,11 +385,9 @@ describe("database compatibility and maintenance", () => {
     );
     await harness.run(
       harness.pg`
-        WITH events AS (
-          INSERT INTO otp_router.quota_events(kind,event_id,occurred_at)
-          SELECT 'send',gen_random_uuid(),clock_timestamp() - interval '25 hours' FROM generate_series(1,1005)
-          UNION ALL SELECT 'send',gen_random_uuid(),clock_timestamp() RETURNING event_id,kind
-        ) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'instance',${quotaIdentity},event_id,kind FROM events
+        INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at)
+        SELECT 'shared',${quotaIdentity},'send',gen_random_uuid(),clock_timestamp() - interval '25 hours' FROM generate_series(1,1005)
+        UNION ALL SELECT 'shared',${quotaIdentity},'send',gen_random_uuid(),clock_timestamp()
       `,
     );
 
@@ -438,8 +436,8 @@ describe("database compatibility and maintenance", () => {
               count(*) FILTER (
                 WHERE occurred_at > clock_timestamp() - interval '24 hours'
               )::integer AS live_count
-            FROM otp_router.quota_events e JOIN otp_router.quota_allocations a ON (a.event_id,a.kind) = (e.event_id,e.kind)
-            WHERE a.scope_id = ${quotaIdentity}
+            FROM otp_router.quota_usage
+            WHERE scope_id = ${quotaIdentity}
           `,
         ),
       ),
@@ -526,13 +524,13 @@ describe("database compatibility and maintenance", () => {
       await harness.run(
         rows(
           Schema.Struct({ count: Schema.Int }),
-          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_events WHERE kind = 'create'`,
+          harness.pg`SELECT count(*)::integer AS count FROM otp_router.quota_usage WHERE kind = 'create'`,
         ),
       ),
     ).toEqual([{ count: 1 }]);
 
     await harness.run(
-      harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
+      harness.pg`UPDATE otp_router.quota_usage SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`,
     );
     const reused = await create(operationKey);
     expect(reused.replayed).toBe(false);
@@ -557,7 +555,7 @@ describe("database compatibility and maintenance", () => {
       new Date(now.getTime() - 5 * 60_000),
     ]) {
       await harness.run(
-        harness.pg`WITH event AS (INSERT INTO otp_router.quota_events(kind,event_id,occurred_at) VALUES ('send',${randomUUID()},${occurredAt}) RETURNING event_id,kind) INSERT INTO otp_router.quota_allocations(scope,scope_id,event_id,kind) SELECT 'deployment','',event_id,kind FROM event`,
+        harness.pg`INSERT INTO otp_router.quota_usage(scope,scope_id,kind,event_id,occurred_at) VALUES ('deployment','','send',${randomUUID()},${occurredAt})`,
       );
     }
     const limits = await harness.run(

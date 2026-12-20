@@ -24,7 +24,7 @@ import { logEvent } from "../diagnostics/log.js";
 import { count, duration } from "../diagnostics/metrics.js";
 import { decrypt, type Ciphertext } from "../crypto.js";
 import {
-  extendAdmission,
+  admissionLimit,
   checkQuotas,
   commonSendLimits,
   countQuotas,
@@ -178,8 +178,7 @@ export const dispatchGate = (config: RuntimeConfiguration, job: DeliveryJob) =>
           ? { providerIdempotencyKey: delivery.id }
           : {}),
       };
-      yield* countQuotas(limits, delivery.id, time);
-      yield* extendAdmission(operation.recipient_token, delivery.id, time);
+      yield* countQuotas([...limits, admissionLimit(operation.recipient_token)], delivery.id, time);
       // Allow outcome persistence time beyond the provider timeout before independent recovery.
       yield* transitionAttempts(
         sql`UPDATE otp_router.delivery_attempts SET credential_version_id = ${account.send_version}, invocation = 'committed', committed_at = ${time}, recovery_at = ${new Date(time.getTime() + saved.sendTimeoutMs + 30000)}, state = 'dispatching', acceptance = 'unknown' WHERE id = ${delivery.id} AND state = 'pending' RETURNING *`,
