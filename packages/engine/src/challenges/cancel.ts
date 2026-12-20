@@ -30,7 +30,7 @@ export const cancelChallenge = (
           challenge.verification_state !== "active" &&
           challenge.verification_state !== "cancelled"
         )
-          return yield* Effect.fail(new DomainError({ code: "challenge_state_conflict" }));
+          return yield* new DomainError({ code: "challenge_state_conflict" });
         if (challenge.verification_state === "active")
           challenge = yield* terminate(challenge, "cancelled", time);
         const response: StatusResult = {

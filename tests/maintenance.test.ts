@@ -98,7 +98,7 @@ const configuration: Configuration = {
   },
   providerFixtures: [
     FakeProvider.make({
-      instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)("fake"),
+      instanceId: Schema.decodeSync(ProviderInstanceIdSchema)("fake"),
       revision: "maintenance-fake-v1",
       identity: { account: "fixture" },
       secrets: {},

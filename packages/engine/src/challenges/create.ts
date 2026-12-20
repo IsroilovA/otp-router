@@ -35,7 +35,7 @@ export const createChallenge = (config: RuntimeConfiguration, request: Mutation<
     const managed = route.saved.policy.managed;
     const verification = config.settings.crypto.verification;
     if (managed === undefined || verification === undefined)
-      return yield* Effect.fail(new DomainError({ code: "policy_not_allowed" }));
+      return yield* new DomainError({ code: "policy_not_allowed" });
     return yield* transaction(
       config,
       Effect.gen(function* () {

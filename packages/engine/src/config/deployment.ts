@@ -58,7 +58,7 @@ const validateStoredCapabilities = (config: RuntimeConfiguration, exclusive: boo
   OR (${config.authorizer === undefined} AND (EXISTS (SELECT 1 FROM otp_router.projects WHERE authorization_required) OR EXISTS (SELECT 1 FROM otp_router.delivery_operations WHERE authorization_required AND state IN ('prepared','active'))))
   OR (${config.settings.administration.authorizationFloor} AND EXISTS (SELECT 1 FROM otp_router.projects WHERE NOT authorization_required)) AS invalid`,
     );
-    if (invalid[0]?.invalid !== false) return yield* Effect.fail(incompatible());
+    if (invalid[0]?.invalid !== false) return yield* incompatible();
   });
 // A process that lost its registration connection cannot keep using an obsolete capability contract.
 export const assertCapabilities = (config: RuntimeConfiguration, exclusiveRuntime = false) =>
@@ -70,24 +70,23 @@ export const assertCapabilities = (config: RuntimeConfiguration, exclusiveRuntim
       Schema.Struct({ fingerprint: Schema.String }),
       sql`SELECT fingerprint FROM otp_router.deployment_capabilities WHERE singleton`,
     );
-    if (stored[0]?.fingerprint !== config.capabilityFingerprint)
-      return yield* Effect.fail(incompatible());
+    if (stored[0]?.fingerprint !== config.capabilityFingerprint) return yield* incompatible();
   });
 
 const validateRetainedData = (config: RuntimeConfiguration, data: typeof ResourceData.Type) =>
   Effect.gen(function* () {
     if (data.kind === "policy") {
       if (data.settings.selectorId !== undefined && !config.selectors.has(data.settings.selectorId))
-        return yield* Effect.fail(incompatible());
+        return yield* incompatible();
       return;
     }
     if (data.kind === "scope") return;
     const account =
       data.kind === "account" ? data : (yield* resource("account", data.accountId)).data;
-    if (account.kind !== "account") return yield* Effect.fail(incompatible());
+    if (account.kind !== "account") return yield* incompatible();
     const adapter = config.adapters.get(account.adapterId);
     if (adapter === undefined || adapter.schemaVersion !== account.schemaVersion)
-      return yield* Effect.fail(incompatible());
+      return yield* incompatible();
     yield* validateJson(adapter.identitySchema, account.identity);
     if (data.kind === "instance") {
       yield* validateJson(adapter.executionSchema, data.settings.execution);

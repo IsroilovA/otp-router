@@ -15,8 +15,14 @@ type OwnerEffect<A> = Effect.Effect<
   | DomainError,
   PgClient.PgClient | SqlClient.SqlClient | Queue
 >;
-// Composition supplies managed lifecycle synchronization without letting delivery
-// depend on verification. Both operations run inside the delivery transaction.
+/**
+ * Composition supplies managed lifecycle synchronization without letting delivery
+ * depend on verification. Both operations run inside the delivery transaction, so
+ * callers supply the database client and queue: a transaction belongs to one client
+ * instance, and a separately captured client could write outside it.
+ *
+ * @effect-expect-leaking PgClient SqlClient Queue
+ */
 export class DeliveryOwner extends Context.Service<
   DeliveryOwner,
   {

@@ -74,7 +74,7 @@ export const loadConfiguration = (entry: ConfigurationInput) =>
       ) ||
       new Set(credentials).size !== credentials.length
     )
-      return yield* Effect.fail(new ApplicationConfigurationError({ reason: "invalid_settings" }));
+      return yield* new ApplicationConfigurationError({ reason: "invalid_settings" });
     const webhook = config.settings.webhook;
     if (
       webhook !== undefined &&
@@ -86,6 +86,6 @@ export const loadConfiguration = (entry: ConfigurationInput) =>
             key === Buffer.from(webhook.signingSecret.slice(6), "base64").toString("base64"),
         )
     )
-      return yield* Effect.fail(new ConfigurationError({ reason: "invalid_keys" }));
+      return yield* new ConfigurationError({ reason: "invalid_keys" });
     return { settings, engine: config };
   });

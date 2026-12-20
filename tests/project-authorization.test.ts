@@ -54,7 +54,7 @@ const authorizer = Layer.succeed(SendAuthorizer, {
   reserve: (request) =>
     Effect.gen(function* () {
       requests.push(request);
-      if (mode === "unavailable") return yield* Effect.fail(new AuthorizationUnavailable());
+      if (mode === "unavailable") return yield* new AuthorizationUnavailable();
       if (mode === "deny")
         return {
           deploymentId: request.deploymentId,
@@ -69,7 +69,7 @@ const authorizer = Layer.succeed(SendAuthorizer, {
         decision = approve(request);
         reservations.set(request.attemptId, decision);
       }
-      if (mode === "lost") return yield* Effect.fail(new AuthorizationUnavailable());
+      if (mode === "lost") return yield* new AuthorizationUnavailable();
       if (mode === "blocked") {
         entered.resolve();
         yield* Effect.promise(() => release.promise);
@@ -88,12 +88,10 @@ const provider = (id: string) =>
           Effect.gen(function* () {
             sent.push(input);
             if (id === "primary" && rejectPrimary)
-              return yield* Effect.fail(
-                new ProviderRejected({
-                  reason: "recipient_unavailable",
-                  diagnosticCode: "unclassified",
-                }),
-              );
+              return yield* new ProviderRejected({
+                reason: "recipient_unavailable",
+                diagnosticCode: "unclassified",
+              });
             return yield* base.send(input);
           }),
       };
@@ -101,7 +99,7 @@ const provider = (id: string) =>
   ).pipe(
     Layer.provide(
       FakeProvider.make({
-        instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)(id),
+        instanceId: Schema.decodeSync(ProviderInstanceIdSchema)(id),
         revision: "tests",
         identity: { account: "fixture" },
         secrets: {},

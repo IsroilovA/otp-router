@@ -36,8 +36,7 @@ export const secretVersion = (
       Schema.Struct({ ciphertext: Ciphertext }),
       sql`SELECT ciphertext FROM otp_router.account_secret_versions WHERE id = ${version} AND account_id = ${accountId} AND purpose = ${purpose} AND NOT revoked AND ciphertext IS NOT NULL`,
     ))[0];
-    if (record === undefined)
-      return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+    if (record === undefined) return yield* new DomainError({ code: "delivery_unavailable" });
     const text = yield* decrypt(
       config.settings.crypto,
       { projectId: `account:${accountId}`, operationId: version },
@@ -64,10 +63,10 @@ export const providerConfiguration = (
       adapter.schemaVersion !== account.data.schemaVersion ||
       sendVersion === null
     )
-      return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+      return yield* new DomainError({ code: "delivery_unavailable" });
     const secrets = yield* secretVersion(config, account.id, "send", sendVersion);
     const prepared = {
-      instanceId: yield* Schema.decodeUnknownEffect(ProviderInstanceIdSchema)(options.instanceId),
+      instanceId: yield* Schema.decodeEffect(ProviderInstanceIdSchema)(options.instanceId),
       revision: String(options.revision),
       identity: account.data.identity,
       secrets,

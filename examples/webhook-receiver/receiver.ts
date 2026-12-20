@@ -38,8 +38,7 @@ export const receiveWebhook = (input: {
     const event = yield* Schema.decodeUnknownEffect(HistoryEvent)(value, {
       onExcessProperty: "error",
     });
-    if (event.eventId !== input.headers["webhook-id"])
-      return yield* Effect.fail(new InvalidWebhook());
+    if (event.eventId !== input.headers["webhook-id"]) return yield* new InvalidWebhook();
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {

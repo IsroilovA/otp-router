@@ -38,8 +38,7 @@ export const errorMessages = {
 } satisfies Record<ErrorCode, string>;
 
 export type ErrorSubject =
-  | { readonly challenge: Snapshot }
-  | { readonly operation: DeliverySnapshot };
+  { readonly challenge: Snapshot } | { readonly operation: DeliverySnapshot };
 
 const retryAfter = (retryAt: string, now: number): string | undefined => {
   const timestamp = Date.parse(retryAt);

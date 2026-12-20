@@ -10,15 +10,14 @@ const Record = Schema.Struct(fields);
 const readChallenge = (id: string, lock: boolean, project?: { readonly id: string }) =>
   Effect.gen(function* () {
     if (!Schema.is(Schema.String.check(Schema.isUUID()))(id))
-      return yield* Effect.fail(new DomainError({ code: "challenge_not_found" }));
+      return yield* new DomainError({ code: "challenge_not_found" });
     const sql = yield* SqlClient.SqlClient;
     const owned = project === undefined ? sql`` : sql`AND o.project_id = ${project.id}`;
     const initial = (yield* rows(
       Record,
       sql`SELECT c.* FROM otp_router.challenges c JOIN otp_router.delivery_operations o ON o.id = c.operation_id WHERE c.id = ${id} ${owned}`,
     ))[0];
-    if (initial === undefined)
-      return yield* Effect.fail(new DomainError({ code: "challenge_not_found" }));
+    if (initial === undefined) return yield* new DomainError({ code: "challenge_not_found" });
     const delivery = yield* findOperation(initial.operation_id, lock);
     const current = lock
       ? yield* single(Record, sql`SELECT * FROM otp_router.challenges WHERE id = ${id} FOR UPDATE`)

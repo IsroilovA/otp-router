@@ -29,7 +29,7 @@ export const replay = (config: CryptoConfig, id: string, input: object, code?: s
     let record = yield* readReceipt(id, "external");
     if (record === undefined) return undefined;
     const retained = yield* findOperation(record.operation_id, true).pipe(
-      Effect.catchTag("DomainError", () => Effect.succeed(undefined)),
+      Effect.catchTag("DomainError", () => Effect.undefined),
     );
     if (retained !== undefined) yield* expire(retained, yield* databaseTime);
     record = yield* readReceipt(id, "external");
@@ -40,7 +40,7 @@ export const replay = (config: CryptoConfig, id: string, input: object, code?: s
       record.fingerprint.keyId,
     );
     if (!equalDigest(candidate.value, record.fingerprint.value))
-      return yield* Effect.fail(new DomainError({ code: "idempotency_conflict" }));
+      return yield* new DomainError({ code: "idempotency_conflict" });
     if (
       record.code_fingerprint !== null &&
       !equalDigest(
@@ -52,7 +52,7 @@ export const replay = (config: CryptoConfig, id: string, input: object, code?: s
         record.code_fingerprint.value,
       )
     )
-      return yield* Effect.fail(new DomainError({ code: "idempotency_conflict" }));
+      return yield* new DomainError({ code: "idempotency_conflict" });
     return yield* Schema.decodeUnknownEffect(OperationResult)({
       ...record.response,
       replayed: true,

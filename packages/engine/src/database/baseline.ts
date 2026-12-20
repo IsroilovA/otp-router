@@ -25,19 +25,19 @@ export const initializeBaseline = Effect.gen(function* () {
           to_regnamespace('otp_router') IS NOT NULL AS namespace_present,
           to_regclass('otp_router.schema_identity') IS NOT NULL AS identity_present`,
       );
-      if (!installed.supported_server) return yield* Effect.fail(new SchemaCompatibilityError());
+      if (!installed.supported_server) return yield* new SchemaCompatibilityError();
       if (!installed.namespace_present) {
         yield* createSchema;
         yield* sql`CREATE TABLE otp_router.schema_identity (singleton boolean PRIMARY KEY CHECK (singleton), baseline text NOT NULL)`;
         yield* sql`INSERT INTO otp_router.schema_identity VALUES (true,${baseline})`;
         return;
       }
-      if (!installed.identity_present) return yield* Effect.fail(new SchemaCompatibilityError());
+      if (!installed.identity_present) return yield* new SchemaCompatibilityError();
       const identity = yield* single(
         Schema.Struct({ baseline: Schema.NullOr(Schema.String) }),
         sql`SELECT (SELECT baseline FROM otp_router.schema_identity WHERE singleton) AS baseline`,
       );
-      if (identity.baseline !== baseline) return yield* Effect.fail(new SchemaCompatibilityError());
+      if (identity.baseline !== baseline) return yield* new SchemaCompatibilityError();
     }),
   );
 });

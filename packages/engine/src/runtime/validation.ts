@@ -28,7 +28,7 @@ const validateInstance = (
   Effect.gen(function* () {
     const account = yield* resource("account", data.accountId);
     if (account.data.kind !== "account" || account.state === "retired")
-      return yield* Effect.fail(invalidRuntime());
+      return yield* invalidRuntime();
     const adapter = yield* accountAdapter(config, account.data);
     yield* validateJson(adapter.executionSchema, data.settings.execution);
     if (adapter.templateSchema !== null)
@@ -39,9 +39,9 @@ const validatePolicyProviders = (config: RuntimeConfiguration, policy: Policy) =
   Effect.gen(function* () {
     for (const id of policy.providerInstanceIds) {
       const instance = yield* resource("instance", id);
-      if (instance.data.kind !== "instance") return yield* Effect.fail(invalidRuntime());
+      if (instance.data.kind !== "instance") return yield* invalidRuntime();
       const account = yield* resource("account", instance.data.accountId);
-      if (account.data.kind !== "account") return yield* Effect.fail(invalidRuntime());
+      if (account.data.kind !== "account") return yield* invalidRuntime();
       const adapter = yield* accountAdapter(config, account.data);
       if (
         !deliveryWindowFits(
@@ -49,13 +49,13 @@ const validatePolicyProviders = (config: RuntimeConfiguration, policy: Policy) =
           (policy.managed?.lifetimeSeconds ?? policy.maxLifetimeSeconds) * 1000,
         )
       )
-        return yield* Effect.fail(invalidRuntime());
+        return yield* invalidRuntime();
       if (
         policy.managed !== undefined &&
         (policy.managed.codeLength < adapter.constraints.minCodeLength ||
           policy.managed.codeLength > adapter.constraints.maxCodeLength)
       )
-        return yield* Effect.fail(invalidRuntime());
+        return yield* invalidRuntime();
       const templates = instance.data.settings.templates;
       if (
         adapter.templateSchema !== null &&
@@ -63,7 +63,7 @@ const validatePolicyProviders = (config: RuntimeConfiguration, policy: Policy) =
           Object.hasOwn(templates, locale),
         )
       )
-        return yield* Effect.fail(invalidRuntime());
+        return yield* invalidRuntime();
     }
   });
 const validatePolicy = (config: RuntimeConfiguration, policy: Policy) =>
@@ -75,14 +75,14 @@ const validatePolicy = (config: RuntimeConfiguration, policy: Policy) =>
       policy.manualProviderIds.some((id) => !policy.providerInstanceIds.includes(id)) ||
       (policy.selectorId !== undefined && !config.selectors.has(policy.selectorId))
     )
-      return yield* Effect.fail(invalidRuntime());
+      return yield* invalidRuntime();
     if (
       policy.managed !== undefined &&
       (config.settings.crypto.verification === undefined ||
         policy.managed.lifetimeSeconds > policy.maxLifetimeSeconds ||
         policy.managed.lifetimeSeconds <= policy.resendCooldownSeconds)
     )
-      return yield* Effect.fail(invalidRuntime());
+      return yield* invalidRuntime();
     yield* validatePolicyProviders(config, policy);
   });
 export const validateData = (config: RuntimeConfiguration, data: typeof ResourceData.Type) =>
@@ -101,8 +101,7 @@ export const validateData = (config: RuntimeConfiguration, data: typeof Resource
         break;
     }
     if (data.kind === "account" || data.kind === "instance") {
-      if (new Set(data.scopeIds).size !== data.scopeIds.length)
-        return yield* Effect.fail(invalidRuntime());
+      if (new Set(data.scopeIds).size !== data.scopeIds.length) return yield* invalidRuntime();
       for (const id of data.scopeIds) yield* resource("scope", id);
     }
   });
@@ -126,7 +125,7 @@ export const validateEnable = (config: RuntimeConfiguration, record: ResourceRec
   Effect.gen(function* () {
     yield* validateData(config, record.data);
     if (record.data.kind === "account" && record.send_version === null)
-      return yield* Effect.fail(invalidRuntime());
+      return yield* invalidRuntime();
     if (record.data.kind === "instance")
       yield* providerConfiguration(config, yield* resource("account", record.data.accountId), {
         instanceId: record.id,

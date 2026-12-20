@@ -45,7 +45,7 @@ export const authorizeRuntime = (
       !permissions.runtimeActions.includes(permission) ||
       (id !== undefined && !runtimeScoped(permissions, id))
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     return permissions;
   });
 const commandPermission = (command: typeof RuntimeCommand.Type): typeof RuntimePermission.Type => {
@@ -61,7 +61,7 @@ const updateResource = (
   before: ResourceRecord,
 ) =>
   Effect.gen(function* () {
-    if (before.state === "retired") return yield* Effect.fail(invalidRuntime());
+    if (before.state === "retired") return yield* invalidRuntime();
     const updated = yield* updatedData(before, command);
     yield* validateData(config, updated);
     const data =
@@ -88,7 +88,7 @@ const transitionResource = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     if (before.state === command.state) return false;
-    if (before.state === "retired") return yield* Effect.fail(invalidRuntime());
+    if (before.state === "retired") return yield* invalidRuntime();
     if (command.state === "enabled") yield* validateEnable(config, before);
     yield* sql`UPDATE ${sql(resourceTable(command.kind))} SET state = ${command.state}, epoch = epoch + ${command.state === "enabled" ? 0 : 1} WHERE id = ${before.id}`;
     return true;
@@ -101,9 +101,9 @@ const rotateSecret = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     if (before.data.kind !== "account" || before.state === "retired")
-      return yield* Effect.fail(invalidRuntime());
+      return yield* invalidRuntime();
     const adapter = config.adapters.get(before.data.adapterId);
-    if (adapter === undefined) return yield* Effect.fail(invalidRuntime());
+    if (adapter === undefined) return yield* invalidRuntime();
     yield* validateJson(
       command.purpose === "send" ? adapter.secretsSchema : adapter.callbackSecretsSchema,
       command.secrets,
@@ -157,7 +157,7 @@ const changeAssignment = (
       sql`SELECT id FROM otp_router.runtime_grants WHERE project_id = ${command.projectId} AND kind = ${before.kind} AND resource_id = ${before.id} AND revoked_at IS NULL`,
     ))[0];
     if (command.action === "grant") {
-      if (before.state === "retired") return yield* Effect.fail(invalidRuntime());
+      if (before.state === "retired") return yield* invalidRuntime();
       if (grant !== undefined) return false;
       yield* sql`INSERT INTO otp_router.runtime_grants(id,project_id,${sql(`${command.kind}_id`)}) VALUES (${randomUUID()},${command.projectId},${before.id})`;
     } else {
@@ -173,7 +173,7 @@ const changeResource = (
 ) =>
   Effect.gen(function* () {
     if (before.revision !== command.expectedRevision)
-      return yield* Effect.fail(new DomainError({ code: "revision_conflict" }));
+      return yield* new DomainError({ code: "revision_conflict" });
     switch (command.action) {
       case "update": {
         return yield* updateResource(config, command, before);
@@ -198,7 +198,7 @@ const changeResource = (
   });
 export const mutateRuntime = (config: RuntimeConfiguration, input: typeof RuntimeRequest.Type) =>
   Effect.gen(function* () {
-    const { actorId, key, command } = yield* Schema.decodeUnknownEffect(RuntimeRequest)(input, {
+    const { actorId, key, command } = yield* Schema.decodeEffect(RuntimeRequest)(input, {
       onExcessProperty: "error",
     }).pipe(Effect.mapError(invalidRuntime));
     const permissions = yield* authorizeRuntime(
@@ -212,7 +212,7 @@ export const mutateRuntime = (config: RuntimeConfiguration, input: typeof Runtim
       command.firstInstance !== undefined &&
       !runtimeScoped(permissions, command.firstInstance.id)
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     if (command.action === "create" && command.data.kind === "instance")
       yield* authorizeRuntime(config, actorId, "manage", command.data.accountId);
     if (
@@ -224,7 +224,7 @@ export const mutateRuntime = (config: RuntimeConfiguration, input: typeof Runtim
     const projectId =
       command.action === "grant" || command.action === "revoke" ? command.projectId : null;
     if (projectId !== null && !scoped(permissions, projectId))
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     const kind = command.action === "create" ? command.data.kind : command.kind;
     const sql = yield* SqlClient.SqlClient;
     return yield* transaction(
@@ -243,7 +243,7 @@ export const mutateRuntime = (config: RuntimeConfiguration, input: typeof Runtim
         );
         if (previous !== undefined) {
           if (!equalDigest(previous.fingerprint.value, fingerprint.value))
-            return yield* Effect.fail(new DomainError({ code: "idempotency_conflict" }));
+            return yield* new DomainError({ code: "idempotency_conflict" });
           return { ...previous.response, replayed: true };
         }
         let changed: boolean;

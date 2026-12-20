@@ -35,13 +35,13 @@ const createProject = (
       permissions.editableSettings.length !== 3 ||
       new Set(permissions.editableSettings).size !== 3
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     const sql = yield* SqlClient.SqlClient;
     const exists = yield* rows(
       Schema.Struct({ id: Schema.String }),
       sql`SELECT id FROM otp_router.projects WHERE id = ${id}`,
     );
-    if (exists.length > 0) return yield* Effect.fail(new DomainError({ code: "project_conflict" }));
+    if (exists.length > 0) return yield* new DomainError({ code: "project_conflict" });
     yield* sql`INSERT INTO otp_router.projects(id,state,revision,authorization_required,send_limit_15m,send_limit_24h) VALUES (${id},'active',1,${settings.authorizationRequired},${settings.sendLimit15m},${settings.sendLimit24h})`;
     for (const principal of principalIds) yield* addGrant(id, principal);
     const snapshot = yield* projectSnapshot(id);
@@ -59,7 +59,7 @@ const changeProject = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     if (before.revision !== command.expectedRevision)
-      return yield* Effect.fail(new DomainError({ code: "revision_conflict" }));
+      return yield* new DomainError({ code: "revision_conflict" });
     switch (command.action) {
       case "update": {
         yield* authorizeSettingChanges(permissions, before.settings, command.settings);
@@ -101,8 +101,7 @@ const changeProject = (
               ? "active"
               : "retired";
         if (before.state === state) return undefined;
-        if (before.state === "retired")
-          return yield* Effect.fail(new DomainError({ code: "project_conflict" }));
+        if (before.state === "retired") return yield* new DomainError({ code: "project_conflict" });
         yield* sql`UPDATE otp_router.projects SET state = ${state}, send_epoch = send_epoch + ${state === "active" ? 0 : 1} WHERE id = ${before.id}`;
         return {
           action: command.action,
@@ -114,7 +113,7 @@ const changeProject = (
   });
 export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminRequest.Type) =>
   Effect.gen(function* () {
-    const request = yield* Schema.decodeUnknownEffect(AdminRequest)(input, {
+    const request = yield* Schema.decodeEffect(AdminRequest)(input, {
       onExcessProperty: "error",
     }).pipe(Effect.mapError(() => new DomainError({ code: "invalid_request" })));
     const { actorId, key, command } = request;
@@ -139,7 +138,7 @@ export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminR
         ))[0];
         if (receipt !== undefined) {
           if (receipt.fingerprint !== fingerprint)
-            return yield* Effect.fail(new DomainError({ code: "idempotency_conflict" }));
+            return yield* new DomainError({ code: "idempotency_conflict" });
           // A no-op has no event. Recheck permissions only for this request's original change.
           if (receipt.details?.action === "update")
             yield* authorizeSettingChanges(
@@ -148,7 +147,7 @@ export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminR
               receipt.details.after,
             );
           if (command.action === "create" && new Set(permissions.editableSettings).size !== 3)
-            return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+            return yield* new DomainError({ code: "admin_forbidden" });
           return { ...receipt.response, replayed: true };
         }
         const details =
@@ -160,7 +159,7 @@ export const mutateProject = (config: RuntimeConfiguration, input: typeof AdminR
         const body = yield* projectSnapshot(projectId);
         const eventId = details === undefined ? null : randomUUID();
         if (details !== undefined) {
-          const validated = yield* Schema.decodeUnknownEffect(ChangeDetails)(details, {
+          const validated = yield* Schema.decodeEffect(ChangeDetails)(details, {
             onExcessProperty: "error",
           });
           yield* sql`INSERT INTO otp_router.project_admin_events(id,project_id,actor_id,action,revision,details) VALUES (${eventId},${projectId},${actorId},${command.action},${body.revision},${JSON.stringify(validated)}::jsonb)`;

@@ -19,7 +19,7 @@ export const authorizeAdmin = (
       !permissions.actions.includes(action) ||
       (id !== undefined && !scoped(permissions, id))
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     return permissions;
   });
 export const authorizeCommand = (
@@ -43,7 +43,7 @@ export const authorizeCommand = (
           !config.settings.administration.principalIds.includes(principal),
       )
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     const settings =
       command.action === "create"
         ? command.input.settings
@@ -56,7 +56,7 @@ export const authorizeCommand = (
       !command.input.settings.authorizationRequired &&
       !permissions.mayDisableAuthorization
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     return permissions;
   });
 const authorizeSettings = (
@@ -70,9 +70,9 @@ const authorizeSettings = (
       settings.sendLimit24h > permissions.sendLimit24hCeiling ||
       (!settings.authorizationRequired && config.settings.administration.authorizationFloor)
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     if (settings.authorizationRequired && config.authorizer === undefined)
-      return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
+      return yield* new DomainError({ code: "invalid_request" });
   });
 
 export const authorizeSettingChanges = (
@@ -86,8 +86,8 @@ export const authorizeSettingChanges = (
       !after.authorizationRequired &&
       !permissions.mayDisableAuthorization
     )
-      return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+      return yield* new DomainError({ code: "admin_forbidden" });
     for (const field of ["authorizationRequired", "sendLimit15m", "sendLimit24h"] as const)
       if (before[field] !== after[field] && !permissions.editableSettings.includes(field))
-        return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+        return yield* new DomainError({ code: "admin_forbidden" });
   });

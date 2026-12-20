@@ -13,30 +13,24 @@ export const WorkerSettings = Schema.Struct({
 });
 export const startWorkers = (options: typeof WorkerSettings.Type) =>
   Effect.gen(function* () {
-    const settings = yield* Schema.decodeUnknownEffect(WorkerSettings)(options);
+    const settings = yield* Schema.decodeEffect(WorkerSettings)(options);
     const queue = yield* Queue;
     const config = yield* RouterConfig;
     const handlers = jobHandlers(config);
     const consumers = yield* queue.openConsumers(settings.shutdownGraceMs);
     yield* consumers.register(
-      { queue: deliveryQueue, concurrency: settings.concurrency, pollingIntervalSeconds: 0.5 },
+      { queue: deliveryQueue, concurrency: settings.concurrency },
       handlers[deliveryQueue],
     );
-    yield* consumers.register(
-      { queue: cleanupQueue, concurrency: 1, pollingIntervalSeconds: 1 },
-      handlers[cleanupQueue],
-    );
+    yield* consumers.register({ queue: cleanupQueue, concurrency: 1 }, handlers[cleanupQueue]);
     yield* recoverDispatches(config);
     yield* recoverAuthorizations(config);
     yield* recoverNotifications;
     yield* consumers.register(
-      { queue: notificationQueue, concurrency: settings.concurrency, pollingIntervalSeconds: 0.5 },
+      { queue: notificationQueue, concurrency: settings.concurrency },
       handlers[notificationQueue],
     );
-    yield* consumers.register(
-      { queue: expiryQueue, concurrency: 1, pollingIntervalSeconds: 0.5 },
-      handlers[expiryQueue],
-    );
+    yield* consumers.register({ queue: expiryQueue, concurrency: 1 }, handlers[expiryQueue]);
     yield* consumers.scheduleCleanup;
     yield* consumers.ready;
     return {

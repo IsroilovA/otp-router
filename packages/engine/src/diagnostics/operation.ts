@@ -5,10 +5,7 @@ import { DomainError, type ErrorCode } from "../errors.js";
 import { logEvent, type ApplicationOperation, type FailureCategory } from "./log.js";
 import { count } from "./metrics.js";
 export type InfrastructureError =
-  | SqlError.SqlError
-  | Schema.SchemaError
-  | Cause.NoSuchElementError
-  | QueueOperationError;
+  SqlError.SqlError | Schema.SchemaError | Cause.NoSuchElementError | QueueOperationError;
 
 const sqlFailureCategories = {
   ConnectionError: "database_connection",

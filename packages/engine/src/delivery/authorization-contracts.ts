@@ -102,7 +102,7 @@ export const httpSendAuthorizer = (options: {
   Layer.effect(
     SendAuthorizer,
     Effect.gen(function* () {
-      const endpoint = yield* Schema.decodeUnknownEffect(Endpoint)(options.url).pipe(
+      const endpoint = yield* Schema.decodeEffect(Endpoint)(options.url).pipe(
         Effect.mapError(() => new AuthorizationUnavailable()),
       );
       return {

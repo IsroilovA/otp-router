@@ -72,11 +72,12 @@ const baseAdapter = defineProvider({
       Effect.gen(function* () {
         invocations.push({ token: Redacted.value(secrets.token), sender: execution.sender, input });
         if (execution.outcome === "rejected")
-          return yield* Effect.fail(
-            new ProviderRejected({ reason: "recipient_unavailable", diagnosticCode: "rejected" }),
-          );
+          return yield* new ProviderRejected({
+            reason: "recipient_unavailable",
+            diagnosticCode: "rejected",
+          });
         if (execution.outcome === "uncertain")
-          return yield* Effect.fail(new ProviderUncertain({ diagnosticCode: "uncertain" }));
+          return yield* new ProviderUncertain({ diagnosticCode: "uncertain" });
         return { providerRequestId: `request:${input.attemptId}` };
       }),
   }),
@@ -106,7 +107,7 @@ const baseAdapter = defineProvider({
           Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
         );
         if (metadata.legacyEnvelope === true && execution.sender === "r-first")
-          return yield* Effect.fail(new CallbackFormatError({ diagnosticCode: "invalid_body" }));
+          return yield* new CallbackFormatError({ diagnosticCode: "invalid_body" });
         if (metadata.filterBySender === true && result._tag === "Events")
           return {
             _tag: "Events" as const,
@@ -117,9 +118,7 @@ const baseAdapter = defineProvider({
             ),
           };
         if (metadata.sender !== undefined && metadata.sender !== execution.sender)
-          return yield* Effect.fail(
-            new CallbackAuthenticationError({ diagnosticCode: "invalid_signature" }),
-          );
+          return yield* new CallbackAuthenticationError({ diagnosticCode: "invalid_signature" });
         return result;
       }),
 });

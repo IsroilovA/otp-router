@@ -165,7 +165,7 @@ export const dispatchGate = (config: RuntimeConfiguration, job: DeliveryJob) =>
         attemptId: yield* Schema.decodeUnknownEffect(AttemptIdSchema)(delivery.id),
         recipient,
         code,
-        expiresAt: yield* Schema.decodeUnknownEffect(IsoDateTimeSchema)(
+        expiresAt: yield* Schema.decodeEffect(IsoDateTimeSchema)(
           operation.expires_at.toISOString(),
         ),
         locale: yield* Schema.decodeUnknownEffect(LocaleSchema)(saved.resolvedLocale),

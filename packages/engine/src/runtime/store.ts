@@ -31,8 +31,7 @@ export const resource = (kind: typeof ResourceKind.Type, id: string) =>
       ResourceRecord,
       sql`SELECT * FROM otp_router.runtime_resources WHERE kind = ${kind} AND id = ${id}`,
     ))[0];
-    if (value === undefined)
-      return yield* Effect.fail(new DomainError({ code: "resource_not_found" }));
+    if (value === undefined) return yield* new DomainError({ code: "resource_not_found" });
     return value;
   });
 export const publicResource = (value: ResourceRecord): typeof ResourceSnapshot.Type => {
@@ -108,7 +107,7 @@ export const captureAuthority = (
     const policy = yield* resource("policy", policyId);
     const policyGrantId = yield* activeGrant(projectId, "policy", policyId);
     if (policy.state !== "enabled" || policyGrantId === undefined)
-      return yield* Effect.fail(new DomainError({ code: "policy_not_allowed" }));
+      return yield* new DomainError({ code: "policy_not_allowed" });
     const steps = [];
     for (const instanceId of instances) {
       const authority = yield* instanceAuthority(projectId, instanceId);

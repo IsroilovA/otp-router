@@ -23,13 +23,11 @@ export const withOperationSnapshot =
           const time = yield* databaseTime;
           yield* changed(operationId);
           const current = yield* snapshot(config, yield* findOperation(operationId), time);
-          return yield* Effect.fail(
-            new DomainError<ErrorCode, Snapshot>({
-              code: error.code,
-              snapshot: current,
-              ...retryHint(requested(current.actions), current.serverTime),
-            }),
-          );
+          return yield* new DomainError<ErrorCode, Snapshot>({
+            code: error.code,
+            snapshot: current,
+            ...retryHint(requested(current.actions), current.serverTime),
+          });
         }),
       ),
     );

@@ -50,23 +50,21 @@ const decodeCursor = (crypto: CryptoConfig, value: string, project: string, filt
     Buffer.from(value, "base64url").toString("utf8"),
   ).pipe(
     Effect.mapError(() => new DomainError({ code: "invalid_request" })),
-    Effect.flatMap((cursor) => {
-      if (
-        cursor.project !== project ||
-        cursor.filter !== filter ||
-        crypto.fingerprint.keys[cursor.keyId] === undefined ||
-        !equalDigest(
+    Effect.filterOrFail(
+      (cursor) =>
+        cursor.project === project &&
+        cursor.filter === filter &&
+        crypto.fingerprint.keys[cursor.keyId] !== undefined &&
+        equalDigest(
           cursor.signature,
           digest(
             crypto.fingerprint,
             ["history-cursor", project, filter, cursor.after, cursor.ceiling],
             cursor.keyId,
           ).value,
-        )
-      )
-        return Effect.fail(new DomainError({ code: "invalid_request" }));
-      return Effect.succeed(cursor);
-    }),
+        ),
+      () => new DomainError({ code: "invalid_request" }),
+    ),
   );
 const invalid = () => new DomainError({ code: "invalid_request" });
 
@@ -93,9 +91,9 @@ const readWindow = (
         : yield* decodeCursor(crypto, options.input.cursor, project, options.filter);
     const after = cursor?.after ?? (options.feed ? floor : "0");
     if (!/^\d+$/u.test(after) || (cursor !== undefined && !/^\d+$/u.test(cursor.ceiling)))
-      return yield* Effect.fail(invalid());
+      return yield* invalid();
     if (options.feed && cursor !== undefined && BigInt(after) < BigInt(floor))
-      return yield* Effect.fail(new DomainError({ code: "history_cursor_expired" }));
+      return yield* new DomainError({ code: "history_cursor_expired" });
     const ceiling =
       cursor === undefined || (options.feed && cursor.after === cursor.ceiling)
         ? head
@@ -115,7 +113,7 @@ export const DeliveryHistoryLive = Layer.effect(
       input: typeof PageInput.Type,
       effect: Effect.Effect<A, E, SqlClient.SqlClient>,
     ) =>
-      Schema.decodeUnknownEffect(PageInput)(input).pipe(
+      Schema.decodeEffect(PageInput)(input).pipe(
         Effect.mapError(invalid),
         Effect.andThen(
           sql.withTransaction(
@@ -196,14 +194,14 @@ export const DeliveryHistoryLive = Layer.effect(
           {},
           Effect.gen(function* () {
             if (!Schema.is(Schema.String.check(Schema.isUUID()))(id))
-              return yield* Effect.fail(new DomainError({ code: "operation_not_found" }));
+              return yield* new DomainError({ code: "operation_not_found" });
             const found = yield* rows(
               Schema.Struct({ public_snapshot: AttemptSnapshot }),
               sql`SELECT a.public_snapshot FROM otp_router.delivery_attempts a JOIN otp_router.delivery_operations o ON o.id = a.operation_id WHERE o.project_id = ${project} AND a.id = ${id}`,
             );
             const attempt = found[0];
             if (attempt === undefined)
-              return yield* Effect.fail(new DomainError({ code: "operation_not_found" }));
+              return yield* new DomainError({ code: "operation_not_found" });
             return attempt.public_snapshot;
           }),
         ),

@@ -67,10 +67,7 @@ it.effect(
           makeQueueLayer(Redacted.make("postgres://test:secret@localhost/test")),
         );
         const consumers = yield* Context.get(context, Queue).openConsumers(1000);
-        yield* consumers.register(
-          { queue: deliveryQueue, concurrency: 1, pollingIntervalSeconds: 0.5 },
-          () => Effect.void,
-        );
+        yield* consumers.register({ queue: deliveryQueue, concurrency: 1 }, () => Effect.void);
         return yield* Effect.never;
       }).pipe(Effect.scoped, Effect.forkChild);
       yield* Effect.promise(() => entered.promise);
@@ -111,18 +108,16 @@ it.effect("drains interrupted job cleanup before releasing resources and rejects
         makeQueueLayer(Redacted.make("postgres://test:secret@localhost/test")),
       );
       const consumers = yield* Context.get(context, Queue).openConsumers(1000);
-      yield* consumers.register(
-        { queue: deliveryQueue, concurrency: 1, pollingIntervalSeconds: 0.5 },
-        () =>
-          Effect.sync(invoked).pipe(
-            Effect.andThen(Effect.never),
-            Effect.ensuring(
-              Effect.promise(() => {
-                cleaning.resolve();
-                return cleaned.promise;
-              }),
-            ),
+      yield* consumers.register({ queue: deliveryQueue, concurrency: 1 }, () =>
+        Effect.sync(invoked).pipe(
+          Effect.andThen(Effect.never),
+          Effect.ensuring(
+            Effect.promise(() => {
+              cleaning.resolve();
+              return cleaned.promise;
+            }),
           ),
+        ),
       );
       return yield* Effect.never;
     }).pipe(Effect.scoped, Effect.forkChild);
@@ -178,16 +173,14 @@ it.effect("a revoked job interrupts only its handler; shutdown interrupts the re
     );
     const consumers = yield* Context.get(context, Queue).openConsumers(1000);
     yield* Effect.addFinalizer(() => Effect.sync(consumers.interrupt));
-    yield* consumers.register(
-      { queue: deliveryQueue, concurrency: 2, pollingIntervalSeconds: 0.5 },
-      (job) =>
-        Effect.sync(() => {
-          running.add(job.id);
-          if (running.size === 2) started.resolve();
-        }).pipe(
-          Effect.andThen(Effect.never),
-          Effect.ensuring(Effect.sync(() => finalized.push(job.id))),
-        ),
+    yield* consumers.register({ queue: deliveryQueue, concurrency: 2 }, (job) =>
+      Effect.sync(() => {
+        running.add(job.id);
+        if (running.size === 2) started.resolve();
+      }).pipe(
+        Effect.andThen(Effect.never),
+        Effect.ensuring(Effect.sync(() => finalized.push(job.id))),
+      ),
     );
     const handler = yield* Effect.promise(() => registered.promise);
     const claim = new AbortController();

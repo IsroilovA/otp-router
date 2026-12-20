@@ -188,8 +188,7 @@ export const makeTransport = (options: AdminClientOptions) => {
       Effect.mapError((error) => classify(error, response)),
       Effect.timeoutOrElse({
         duration: Duration.millis(duration),
-        orElse: () =>
-          Effect.suspend(() => Effect.fail(new OtpRouterClientError("timeout", response))),
+        orElse: () => Effect.failSync(() => new OtpRouterClientError("timeout", response)),
       }),
       Effect.tapError(() =>
         Effect.sync(() => {

@@ -143,6 +143,6 @@ const program = Effect.gen(function* () {
     }
     yield* Effect.sleep("200 millis");
   }
-  return yield* Effect.fail(new DemoTimeout());
+  return yield* new DemoTimeout();
 });
 await Effect.runPromise(program.pipe(Effect.provide(NodeServices.layer), Effect.scoped));

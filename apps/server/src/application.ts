@@ -29,8 +29,7 @@ const healthServer = (config: Settings, ready: () => boolean, makeServer: () => 
         "GET",
         "/health/ready",
         Effect.gen(function* () {
-          if (!ready())
-            return yield* Effect.fail(new ApplicationConfigurationError({ reason: "not_ready" }));
+          if (!ready()) return yield* new ApplicationConfigurationError({ reason: "not_ready" });
           return yield* probe;
         }).pipe(
           Effect.matchEffect({

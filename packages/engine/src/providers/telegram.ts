@@ -43,7 +43,8 @@ const TelegramConfigurationSchema = Schema.Struct({
   callbackUrl: Schema.optional(Schema.String.pipe(Schema.check(Schema.isPattern(/^https:\/\//)))),
   callbackMaxAgeSeconds: Schema.Int.pipe(
     Schema.check(Schema.isBetween({ minimum: 30, maximum: 3_600 })),
-  ).pipe(Schema.withDecodingDefaultType(Effect.succeed(300))),
+    Schema.withDecodingDefaultType(Effect.succeed(300)),
+  ),
 });
 export type TelegramConfiguration = typeof TelegramConfigurationSchema.Type;
 

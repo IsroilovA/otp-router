@@ -22,7 +22,7 @@ export const createIntent = (
     const sql = yield* SqlClient.SqlClient;
     const access = yield* requireAccess(operation.project_id, authority.principalId, true);
     if (!(yield* policyUsable(operation)))
-      return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+      return yield* new DomainError({ code: "delivery_unavailable" });
     const snapshot = yield* captureAuthority(
       operation.project_id,
       operation.policy_id,

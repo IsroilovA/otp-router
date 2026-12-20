@@ -35,16 +35,16 @@ const jsonResponse = (status: number, body: Schema.Json): HttpResponse => ({
   body: encoder.encode(JSON.stringify(body)),
 });
 
-const instanceId = Schema.decodeUnknownSync(ProviderInstanceIdSchema)("provider-1");
-const locale = Schema.decodeUnknownSync(LocaleSchema)("en");
-const attemptId = Schema.decodeUnknownSync(AttemptIdSchema)("018f47cb-5395-7c24-9d99-920f5538b168");
+const instanceId = Schema.decodeSync(ProviderInstanceIdSchema)("provider-1");
+const locale = Schema.decodeSync(LocaleSchema)("en");
+const attemptId = Schema.decodeSync(AttemptIdSchema)("018f47cb-5395-7c24-9d99-920f5538b168");
 const sendInput = (template: Schema.Json = null): ProviderSendInput => ({
-  operationId: Schema.decodeUnknownSync(OperationIdSchema)("018f47cb-5395-7c24-9d99-920f5538b167"),
+  operationId: Schema.decodeSync(OperationIdSchema)("018f47cb-5395-7c24-9d99-920f5538b167"),
   attemptId,
-  recipient: Schema.decodeUnknownSync(NormalizedPhoneSchema)("+998901234567"),
-  code: Schema.decodeUnknownSync(OtpCodeSchema)("012345"),
+  recipient: Schema.decodeSync(NormalizedPhoneSchema)("+998901234567"),
+  code: Schema.decodeSync(OtpCodeSchema)("012345"),
   remainingDeliveryMs: 60_000,
-  expiresAt: Schema.decodeUnknownSync(IsoDateTimeSchema)("2000-01-01T00:00:00.000Z"),
+  expiresAt: Schema.decodeSync(IsoDateTimeSchema)("2000-01-01T00:00:00.000Z"),
   locale,
   template,
 });
@@ -152,29 +152,25 @@ it.effect("authenticates fake callback batches", () =>
 it("rejects invalid provider and template configuration before use", () => {
   expect(
     Exit.isFailure(
-      Schema.decodeUnknownExit(PlayMobileTemplateSchema)({ text: "x".repeat(153) + "{{code}}" }),
+      Schema.decodeExit(PlayMobileTemplateSchema)({ text: "x".repeat(153) + "{{code}}" }),
     ),
   ).toBe(true);
   expect(
-    Exit.isFailure(
-      Schema.decodeUnknownExit(FakeProvider.callbackSecretsSchema)({ outcome: "accepted" }),
-    ),
+    Exit.isFailure(Schema.decodeExit(FakeProvider.callbackSecretsSchema)({ outcome: "accepted" })),
   ).toBe(true);
   expect(
     Exit.isFailure(
-      Schema.decodeUnknownExit(PlayMobileTemplateSchema)({
+      Schema.decodeExit(PlayMobileTemplateSchema)({
         text: "Codes {{code}} and {{other}}",
       }),
     ),
   ).toBe(true);
   expect(
-    Exit.isFailure(
-      Schema.decodeUnknownExit(makeTelegramDefinition().secretsSchema)({ apiToken: "" }),
-    ),
+    Exit.isFailure(Schema.decodeExit(makeTelegramDefinition().secretsSchema)({ apiToken: "" })),
   ).toBe(true);
   expect(
     Exit.isFailure(
-      Schema.decodeUnknownExit(makeMetaDefinition().executionSchema)({
+      Schema.decodeExit(makeMetaDefinition().executionSchema)({
         accessToken: "token",
         appSecret: "secret",
         verifyToken: "verify",
@@ -185,7 +181,7 @@ it("rejects invalid provider and template configuration before use", () => {
   ).toBe(true);
   expect(
     Exit.isFailure(
-      Schema.decodeUnknownExit(makePlayMobileDefinition().executionSchema)({
+      Schema.decodeExit(makePlayMobileDefinition().executionSchema)({
         username: "user",
         password: "password",
         originator: "sender-name-too-long",
@@ -596,7 +592,7 @@ it.effect("caps Telegram delivery TTL by saved settings and remaining lifetime",
     for (const ttl of [29, 3_601, Number.NaN]) {
       expect(
         Exit.isFailure(
-          Schema.decodeUnknownExit(definition.executionSchema)({
+          Schema.decodeExit(definition.executionSchema)({
             apiToken: "token",
             deliveryTtlSeconds: ttl,
           }),

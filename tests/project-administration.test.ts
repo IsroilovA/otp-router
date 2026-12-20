@@ -49,12 +49,10 @@ const provider = (id: string) =>
             sent.push(input);
             yield* barrier("provider");
             if (reject)
-              return yield* Effect.fail(
-                new ProviderRejected({
-                  reason: "recipient_unavailable",
-                  diagnosticCode: "unclassified",
-                }),
-              );
+              return yield* new ProviderRejected({
+                reason: "recipient_unavailable",
+                diagnosticCode: "unclassified",
+              });
             return yield* original.send(input);
           }),
       };
@@ -62,7 +60,7 @@ const provider = (id: string) =>
   ).pipe(
     Layer.provide(
       FakeProvider.make({
-        instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)(id),
+        instanceId: Schema.decodeSync(ProviderInstanceIdSchema)(id),
         revision: "administration",
         identity: { account: "fixture" },
         secrets: {},
@@ -668,8 +666,9 @@ it("rejects old schema baselines and incompatible live capabilities without chan
       for (let round = 0; round < 20; round += 1)
         results.push(
           yield* Effect.scoped(
-            Effect.all(
-              [current, changed].map((entry) => validateCapabilities(entry).pipe(Effect.result)),
+            Effect.forEach(
+              [current, changed],
+              (entry) => validateCapabilities(entry).pipe(Effect.result),
               { concurrency: "unbounded" },
             ),
           ),
