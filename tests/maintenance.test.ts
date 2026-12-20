@@ -444,6 +444,57 @@ describe("database compatibility and maintenance", () => {
     ).toEqual([{ old_count: 0, live_count: 1 }]);
   });
 
+  it("advances each project's replay floor across event batches without lowering it later", async () => {
+    const harness = current();
+    const suffix = randomUUID();
+    const first = `events-a-${suffix}`;
+    const second = `events-b-${suffix}`;
+    const pendingEvent = randomUUID();
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.project_streams(project_id,head) VALUES (${first},1006),(${second},4)`,
+    );
+    await harness.run(
+      harness.pg`
+        INSERT INTO otp_router.events(id,subject_id,kind,revision,project_id,operation_id,stream_sequence,occurred_at,body)
+        SELECT CASE WHEN project = ${second} AND sequence = 2 THEN ${pendingEvent}::uuid ELSE gen_random_uuid() END,
+          gen_random_uuid(),'delivery.updated',1,project,gen_random_uuid(),sequence,
+          clock_timestamp() - CASE WHEN sequence = last THEN interval '0 days' ELSE interval '31 days' END,'{}'
+        FROM (VALUES (${first},1006),(${second},4)) AS streams(project,last)
+        CROSS JOIN LATERAL generate_series(1,last) AS series(sequence)
+      `,
+    );
+    await harness.run(
+      harness.pg`INSERT INTO otp_router.notifications(event_id,next_attempt_at) VALUES (${pendingEvent},clock_timestamp())`,
+    );
+    const streams = () =>
+      harness.run(
+        rows(
+          Schema.Struct({ floor: Schema.String, retained: Schema.Array(Schema.Int) }),
+          harness.pg`
+            SELECT s.floor::text,ARRAY(
+              SELECT stream_sequence::integer FROM otp_router.events e WHERE e.project_id = s.project_id ORDER BY stream_sequence
+            ) AS retained
+            FROM otp_router.project_streams s WHERE s.project_id IN (${first},${second}) ORDER BY s.project_id
+          `,
+        ),
+      );
+
+    await harness.run(cleanup(harness.configuration));
+    expect(await streams()).toEqual([
+      { floor: "1005", retained: [1006] },
+      { floor: "3", retained: [2, 4] },
+    ]);
+
+    await harness.run(
+      harness.pg`UPDATE otp_router.notifications SET state = 'delivered', delivered_at = clock_timestamp() - interval '31 days' WHERE event_id = ${pendingEvent}`,
+    );
+    await harness.run(cleanup(harness.configuration));
+    expect(await streams()).toEqual([
+      { floor: "1005", retained: [1006] },
+      { floor: "3", retained: [4] },
+    ]);
+  });
+
   it("retains expired operation results for live work and safely reuses the key after cleanup", async () => {
     const harness = current();
     const operationKey = "retained-create-operation";

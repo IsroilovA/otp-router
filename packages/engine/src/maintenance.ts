@@ -63,8 +63,7 @@ export const cleanup = (config: RuntimeConfiguration) =>
     while ((yield* cleanupAdminReceipts) === 1000) {}
     yield* cleanupRuntimeSecrets(config);
     while (
-      (yield* cleanupEvents(yield* databaseTime, config.settings.historyRetentionDays)).length ===
-      1000
+      (yield* cleanupEvents(yield* databaseTime, config.settings.historyRetentionDays)) === 1000
     ) {}
   });
 export const invalidateRestoredOperations = (config: RuntimeConfiguration) =>
