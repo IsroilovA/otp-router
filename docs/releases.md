@@ -18,19 +18,18 @@ Server Releases include OpenAPI, an image digest reference, and SHA-256 checksum
 
 Versions below `1.0.0` may break compatibility. Release notes must identify supported client/server pairings and upgrade steps for breaking changes. Schema changes follow the [database upgrade procedure](operations.md#database-upgrades). Deployment requirements belong in the [operations guide](operations.md).
 
-## Server 0.7.0, client 0.6.0, and testing 0.2.0
+## Server 0.8.0, client 0.6.0, and testing 0.3.0
 
-All three require Node.js 26.15.1 or newer, which includes the [26.15.0 security fixes](https://github.com/nodejs/node/releases/tag/v26.15.0) for HTTP and TLS. The HTTP contract is unchanged: client `0.6.0` supports servers `0.7.0` and `0.6.0`. Testing `0.2.0` embeds the server `0.7.0` engine and pairs with client `0.6.0`.
+The HTTP contract is unchanged: client `0.6.0` supports servers `0.8.0`, `0.7.0`, and `0.6.0`. Testing `0.3.0` embeds the server `0.8.0` engine and pairs with client `0.6.0`. All three require Node.js 26.15.1 or newer.
 
-Server `0.7.0` keeps the `runtime-model-v6` baseline, so it upgrades a server `0.6.0` database in place. Its first start migrates the pg-boss schema from version 48 to 49, which adds one index and rewrites no rows. Back up the database, then replace the `0.6.0` processes.
+Server `0.8.0` requires a fresh database: it uses the `runtime-model-v7` baseline and rejects any earlier one, without migration. Follow the [database upgrade procedure](operations.md#database-upgrades). Recent sends and guesses are not carried over, so wait the full 24-hour quota window before sending through the new database if limits must hold across the switch. Request keys are not carried over either: never retry an old request against the new service.
 
-Workers now wake when a job is created or becomes due instead of waiting for the next poll, and claim waiting jobs back to back. Each process holds one more PostgreSQL connection for this; see [capacity](operations.md#troubleshooting). Queues created by server `0.6.0` keep polling until you enable notifications, then restart the processes:
+Changes that operators and adapter authors can observe:
 
-```sql
-UPDATE pgboss.queue SET notify = true WHERE name LIKE 'otp-%';
-```
-
-Upgrading from server `0.5.0` or earlier also requires the fresh database and caller changes in the [server 0.6.0 upgrade steps](https://github.com/IsroilovA/otp-router/pull/16).
+- Custom adapter definitions are validated at startup. Malformed diagnostic codes or constraints fail with `invalid_provider_registration` instead of failing when a provider is constructed.
+- History reads are bounded by the database timeouts of other requests, and return `temporarily_unavailable` when they exceed them.
+- A queued send that needs no authorization now resumes after a project block ends. Earlier versions left it queued.
+- Accounts and instances no longer have their own usage records. Limits apply to recipients, projects, shared allowance scopes, and the deployment.
 
 ## Changelog
 
