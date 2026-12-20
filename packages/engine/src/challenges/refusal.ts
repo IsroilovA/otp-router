@@ -24,13 +24,11 @@ export const withChallengeSnapshot =
           const challenge = yield* findChallenge(challengeId);
           yield* changed(challenge.operation_id);
           const current = yield* snapshot(config, challenge, time);
-          return yield* Effect.fail(
-            new DomainError<ErrorCode, Snapshot>({
-              code: error.code,
-              snapshot: current,
-              ...retryHint(requested(current.actions), current.serverTime),
-            }),
-          );
+          return yield* new DomainError<ErrorCode, Snapshot>({
+            code: error.code,
+            snapshot: current,
+            ...retryHint(requested(current.actions), current.serverTime),
+          });
         }),
       ),
     );

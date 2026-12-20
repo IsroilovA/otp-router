@@ -40,5 +40,5 @@ export const registerCorrelation = (providerId: string, reference: string, attem
       sql`INSERT INTO otp_router.provider_correlations(provider_instance_id,reference,attempt_id) VALUES (${providerId},${reference},${attemptId})
         ON CONFLICT (provider_instance_id,reference) DO SELECT RETURNING attempt_id`,
     );
-    if (stored.attempt_id !== attemptId) return yield* Effect.fail(new CorrelationConflict());
+    if (stored.attempt_id !== attemptId) return yield* new CorrelationConflict();
   });

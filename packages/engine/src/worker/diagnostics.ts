@@ -57,7 +57,7 @@ export const observeJob = <A, E extends JobError, R>(
         // pg-boss persists rejected errors. Redact their contents while preserving the cause channel.
         if (Cause.hasDies(cause)) return yield* Effect.die(new Error("Worker defect"));
         if (Cause.hasInterrupts(cause)) return yield* Effect.interrupt;
-        return yield* Effect.fail(new QueueOperationError());
+        return yield* new QueueOperationError();
       }),
     ),
   );

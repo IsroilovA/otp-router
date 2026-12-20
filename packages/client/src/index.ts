@@ -33,7 +33,7 @@ const deliveryRequest = <P>(
   input: DeliveryActionTransferDto,
   request: MutationOptions,
 ) =>
-  Schema.decodeUnknownEffect(DeliveryInput)(input).pipe(
+  Schema.decodeEffect(DeliveryInput)(input).pipe(
     Effect.map((payload) => {
       const common = {
         params,

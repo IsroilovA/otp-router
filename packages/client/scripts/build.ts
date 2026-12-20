@@ -1,14 +1,8 @@
-import { execFileSync } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { rolldown } from "rolldown";
 import { dts } from "rolldown-plugin-dts";
 
 await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
-execFileSync(
-  "pnpm",
-  ["--workspace-root", "exec", "tsc", "--project", "packages/client/tsconfig.build.json"],
-  { stdio: "inherit" },
-);
 const external = /^effect(?:\/|$)/;
 const entries = ["index", "testing"];
 {
@@ -27,10 +21,9 @@ const entries = ["index", "testing"];
 }
 {
   await using declarations = await rolldown({
-    input: Object.fromEntries(entries.map((entry) => [entry, `dist/types/${entry}.d.ts`])),
+    input: Object.fromEntries(entries.map((entry) => [entry, `src/${entry}.ts`])),
     external,
-    plugins: [dts({ dtsOnly: true, generator: "oxc", tsconfig: "tsconfig.build.json" })],
+    plugins: [dts({ dtsOnly: true, generator: "tsgo", tsconfig: "tsconfig.build.json" })],
   });
   await declarations.write({ dir: "dist", format: "es" });
 }
-await rm(new URL("../dist/types", import.meta.url), { recursive: true, force: true });

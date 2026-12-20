@@ -9,7 +9,7 @@ import { AttemptSnapshot } from "./history-contracts.js";
 const readOperation = (id: string, lock: boolean, project?: { readonly id: string }) =>
   Effect.gen(function* () {
     if (!Schema.is(Schema.String.check(Schema.isUUID()))(id))
-      return yield* Effect.fail(new DomainError({ code: "operation_not_found" }));
+      return yield* new DomainError({ code: "operation_not_found" });
     const sql = yield* SqlClient.SqlClient;
     const owned = project === undefined ? sql`` : sql`AND o.project_id = ${project.id}`;
     // Acquire the parent lock before reading dependent facts; a waiter must observe
@@ -36,8 +36,7 @@ const readOperation = (id: string, lock: boolean, project?: { readonly id: strin
       FROM otp_router.delivery_operations o JOIN otp_router.operation_snapshots s ON s.id = o.id WHERE o.id = ${id} ${owned}`,
     );
     const operation = values[0];
-    if (operation === undefined)
-      return yield* Effect.fail(new DomainError({ code: "operation_not_found" }));
+    if (operation === undefined) return yield* new DomainError({ code: "operation_not_found" });
     return operation;
   });
 export const findOperation = (id: string, lock = false) => readOperation(id, lock);

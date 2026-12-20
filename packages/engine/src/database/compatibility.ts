@@ -23,7 +23,7 @@ export const validateStoredKeys = (settings: Settings) =>
     );
     for (const reference of references)
       if (settings.crypto[reference.purpose]?.keys[reference.key_id] === undefined)
-        return yield* Effect.fail(new ConfigurationError({ reason: "retained_key_missing" }));
+        return yield* new ConfigurationError({ reason: "retained_key_missing" });
   });
 
 export const validateDeploymentIdentity = (settings: Settings, adoptRecipientKey = false) =>
@@ -50,24 +50,20 @@ export const validateDeploymentIdentity = (settings: Settings, adoptRecipientKey
           return;
         }
         if (stored.deployment_id !== settings.crypto.deploymentId)
-          return yield* Effect.fail(
-            new ConfigurationError({ reason: "deployment_identity_changed" }),
-          );
+          return yield* new ConfigurationError({ reason: "deployment_identity_changed" });
         if (stored.recipient_key_fingerprint === fingerprint) return;
         if (!adoptRecipientKey)
-          return yield* Effect.fail(
-            new ConfigurationError({ reason: "recipient_key_changed_requires_incident_procedure" }),
-          );
+          return yield* new ConfigurationError({
+            reason: "recipient_key_changed_requires_incident_procedure",
+          });
         const unsafe = yield* rows(
           Schema.Struct({ blocked: Schema.Boolean }),
           sql`SELECT EXISTS (SELECT 1 FROM otp_router.delivery_operations WHERE state IN ('prepared','active')) OR EXISTS (SELECT 1 FROM otp_router.quota_events WHERE occurred_at > otp_router.now() - interval '24 hours') AS blocked`,
         );
         if (unsafe[0]?.blocked !== false)
-          return yield* Effect.fail(
-            new ConfigurationError({
-              reason: "recipient_key_change_requires_invalidation_and_quota_wait",
-            }),
-          );
+          return yield* new ConfigurationError({
+            reason: "recipient_key_change_requires_invalidation_and_quota_wait",
+          });
         yield* sql`UPDATE otp_router.deployment_identity SET recipient_key_fingerprint = ${fingerprint} WHERE singleton = true`;
       }),
     );

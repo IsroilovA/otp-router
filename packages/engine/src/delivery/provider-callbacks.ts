@@ -49,7 +49,7 @@ export const ProviderCallbacksLive = Layer.effect(
           yield* assertCapabilities(config);
           const instance = yield* resource("instance", input.providerInstanceId);
           if (instance.data.kind !== "instance")
-            return yield* Effect.fail(new ProviderCallbackError({ code: "unknown_instance" }));
+            return yield* new ProviderCallbackError({ code: "unknown_instance" });
           const account = yield* resource("account", instance.data.accountId);
           const versions = yield* rows(
             Schema.Struct({ id: Schema.String }),
@@ -68,7 +68,7 @@ export const ProviderCallbacksLive = Layer.effect(
             return yield* Effect.die(new Error("Invalid account"));
           const adapter = config.adapters.get(account.data.adapterId);
           if (adapter === undefined)
-            return yield* Effect.fail(new ProviderCallbackError({ code: "unknown_instance" }));
+            return yield* new ProviderCallbackError({ code: "unknown_instance" });
           const candidates = [];
           for (const version of versions) {
             const callbackSecrets = yield* secretVersion(
@@ -89,7 +89,7 @@ export const ProviderCallbacksLive = Layer.effect(
             }
           }
           if (candidates.length === 0 && versions.length > 0)
-            return yield* Effect.fail(new ProviderCallbackError({ code: "unknown_instance" }));
+            return yield* new ProviderCallbackError({ code: "unknown_instance" });
           return yield* decodeCandidates(input.callback, candidates);
         }),
       ).pipe(
@@ -111,7 +111,7 @@ export const ProviderCallbacksLive = Layer.effect(
         Effect.gen(function* () {
           const { result, events } = yield* authenticate(input);
           if (result._tag !== "Events")
-            return yield* Effect.fail(new ProviderCallbackError({ code: "invalid" }));
+            return yield* new ProviderCallbackError({ code: "invalid" });
           yield* ingestEvents(config, input.providerInstanceId, events).pipe(
             Effect.provideService(SqlClient.SqlClient, sql),
             Effect.provideService(Queue, queue),
@@ -143,12 +143,10 @@ const decodeCandidates = (
     for (const candidate of candidates) {
       const decoded = yield* candidate.callback(input).pipe(
         Effect.map((result) => ({ status: "matched" as const, result })),
-        Effect.catchTag("CallbackAuthenticationError", () =>
-          Effect.succeed({ status: "unauthorized" as const }),
-        ),
-        Effect.catchTag("CallbackFormatError", () =>
-          Effect.succeed({ status: "invalid" as const }),
-        ),
+        Effect.catchTags({
+          CallbackAuthenticationError: () => Effect.succeed({ status: "unauthorized" as const }),
+          CallbackFormatError: () => Effect.succeed({ status: "invalid" as const }),
+        }),
       );
       if (decoded.status !== "matched") {
         invalid ||= decoded.status === "invalid";
@@ -167,9 +165,7 @@ const decodeCandidates = (
       }
     }
     if (!authenticated)
-      return yield* Effect.fail(
-        new ProviderCallbackError({ code: invalid ? "invalid" : "unauthorized" }),
-      );
+      return yield* new ProviderCallbackError({ code: invalid ? "invalid" : "unauthorized" });
     const events: readonly CallbackEvidence[] = [...evidence.values()].map(
       ({ event, revisions }) => ({ ...event, instanceRevisions: [...revisions] }),
     );

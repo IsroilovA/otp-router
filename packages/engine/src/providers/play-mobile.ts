@@ -23,7 +23,8 @@ const PlayMobileConfigurationSchema = Schema.Struct({
   username: Schema.NonEmptyString,
   password: Schema.RedactedFromValue(Schema.NonEmptyString),
   originator: Schema.NonEmptyString.pipe(Schema.check(Schema.isMaxLength(11))),
-  endpoint: Schema.String.pipe(Schema.check(Schema.isPattern(/^https:\/\//))).pipe(
+  endpoint: Schema.String.pipe(
+    Schema.check(Schema.isPattern(/^https:\/\//)),
     Schema.withDecodingDefaultType(Effect.succeed("https://send.smsxabar.uz/broker-api/send")),
   ),
 });

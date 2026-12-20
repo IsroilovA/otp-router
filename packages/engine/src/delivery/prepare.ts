@@ -9,12 +9,11 @@ import { DomainError } from "../errors.js";
 import type { PrepareInput } from "./contracts.js";
 export const normalizePhone = (phone: string) =>
   Effect.gen(function* () {
-    if (!phone.startsWith("+"))
-      return yield* Effect.fail(new DomainError({ code: "invalid_recipient" }));
+    if (!phone.startsWith("+")) return yield* new DomainError({ code: "invalid_recipient" });
     const parsed = parsePhoneNumberFromString(phone);
     if (parsed === undefined || !parsed.isValid() || parsed.ext !== undefined)
-      return yield* Effect.fail(new DomainError({ code: "invalid_recipient" }));
-    return yield* Schema.decodeUnknownEffect(NormalizedPhoneSchema)(parsed.number).pipe(
+      return yield* new DomainError({ code: "invalid_recipient" });
+    return yield* Schema.decodeEffect(NormalizedPhoneSchema)(parsed.number).pipe(
       Effect.mapError(() => new DomainError({ code: "invalid_recipient" })),
     );
   });
@@ -26,7 +25,7 @@ export const prepareRoute = (
   Effect.gen(function* () {
     const resolved = yield* resolvePolicy(config, projectId, input.policyId, input.purpose);
     const { policy } = resolved;
-    const recipient = yield* Schema.decodeUnknownEffect(NormalizedPhoneSchema)(
+    const recipient = yield* Schema.decodeEffect(NormalizedPhoneSchema)(
       input.recipient.phoneNumber,
     );
     const locale = input.locale ?? policy.defaultLocale;
@@ -38,14 +37,13 @@ export const prepareRoute = (
       permitted: resolved.providers.map(({ instance }) => instance.id),
       selectorId: policy.selectorId,
     });
-    const locales = yield* Schema.decodeUnknownEffect(Schema.Array(LocaleSchema))([
+    const locales = yield* Schema.decodeEffect(Schema.Array(LocaleSchema))([
       ...new Set([locale, ...policy.fallbackLocales]),
     ]);
     const providers = yield* Effect.forEach(route.providerInstanceIds, (id) =>
       Effect.gen(function* () {
         const entry = resolved.providers.find(({ instance }) => instance.id === id);
-        if (entry === undefined)
-          return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+        if (entry === undefined) return yield* new DomainError({ code: "delivery_unavailable" });
         const { instance } = entry;
         if (instance.data.kind !== "instance")
           return yield* Effect.die(new Error("Invalid instance"));
@@ -104,7 +102,7 @@ const selectRoute = (
     const selector =
       options.selectorId === undefined ? undefined : config.selectors.get(options.selectorId);
     if (options.selectorId !== undefined && selector === undefined)
-      return yield* Effect.fail(new DomainError({ code: "temporarily_unavailable" }));
+      return yield* new DomainError({ code: "temporarily_unavailable" });
     const started = performance.now();
     const selected =
       selector === undefined
@@ -130,12 +128,11 @@ const selectRoute = (
     const route = yield* Schema.decodeUnknownEffect(SelectorResult)(selected, {
       onExcessProperty: "error",
     }).pipe(Effect.mapError(() => new DomainError({ code: "temporarily_unavailable" })));
-    if (route._tag === "Reject")
-      return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+    if (route._tag === "Reject") return yield* new DomainError({ code: "delivery_unavailable" });
     if (
       new Set(route.providerInstanceIds).size !== route.providerInstanceIds.length ||
       route.providerInstanceIds.some((id) => !permitted.includes(id))
     )
-      return yield* Effect.fail(new DomainError({ code: "temporarily_unavailable" }));
+      return yield* new DomainError({ code: "temporarily_unavailable" });
     return route;
   });

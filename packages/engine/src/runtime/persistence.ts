@@ -28,8 +28,7 @@ export const insertResource = (id: string, data: typeof ResourceData.Type) =>
       Schema.Struct({ id: Schema.String }),
       sql`SELECT id FROM ${sql(resourceTable(data.kind))} WHERE id = ${id}`,
     );
-    if (exists.length > 0)
-      return yield* Effect.fail(new DomainError({ code: "resource_conflict" }));
+    if (exists.length > 0) return yield* new DomainError({ code: "resource_conflict" });
     switch (data.kind) {
       case "account":
         yield* sql`INSERT INTO otp_router.provider_accounts(id,adapter_id,schema_version,identity) VALUES (${id},${data.adapterId},${data.schemaVersion},${JSON.stringify(data.identity)}::jsonb)`;

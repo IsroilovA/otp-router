@@ -40,7 +40,7 @@ const otherVersions = tags
   .filter((previousTag) => previousTag !== tag)
   .map((previousTag) => ({
     tag: previousTag,
-    version: Schema.decodeUnknownSync(Version)(previousTag.slice(`${product}-v`.length)),
+    version: Schema.decodeSync(Version)(previousTag.slice(`${product}-v`.length)),
   }));
 let state: "skip" | "recover" | "publish";
 if (existing) {

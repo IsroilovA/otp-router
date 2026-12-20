@@ -51,13 +51,12 @@ export const verifyChallenge = (
       };
       yield* lockOperation(op);
       const initial = yield* findProjectChallenge(request.projectId, request.challengeId).pipe(
-        Effect.catchTag("DomainError", () => Effect.succeed(undefined)),
+        Effect.catchTag("DomainError", () => Effect.undefined),
       );
       if (initial !== undefined) yield* checkBinding(initial, request.input);
       const previous = yield* replay(config.settings.crypto, op, VerifyResult);
       if (previous !== undefined) return previous;
-      if (initial === undefined)
-        return yield* Effect.fail(new DomainError({ code: "challenge_not_found" }));
+      if (initial === undefined) return yield* new DomainError({ code: "challenge_not_found" });
       return yield* Effect.gen(function* () {
         const limits = recipientGuessLimits(config.settings, initial.delivery.recipient_token);
         if (limits.length > 0) yield* lockQuotas(limits);
@@ -67,7 +66,7 @@ export const verifyChallenge = (
         yield* checkBinding(challenge, request.input);
         yield* requireActive(challenge);
         if (request.input.code.length !== challenge.code_length)
-          return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
+          return yield* new DomainError({ code: "invalid_request" });
         if (limits.length > 0) yield* checkQuotas(limits, time);
         const secret = yield* findSecrets(challenge.id);
         if (config.settings.crypto.verification === undefined)

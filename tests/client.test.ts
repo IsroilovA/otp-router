@@ -48,7 +48,7 @@ const provider = Layer.effect(
 ).pipe(
   Layer.provide(
     FakeProvider.make({
-      instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)("fake"),
+      instanceId: Schema.decodeSync(ProviderInstanceIdSchema)("fake"),
       revision: "client-test",
       identity: { account: "fixture" },
       secrets: {},

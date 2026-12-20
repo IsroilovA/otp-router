@@ -47,10 +47,10 @@ const enqueue = (boss: PgBoss, name: QueueName, job: object, options: SendOption
 const initialize = (boss: PgBoss) =>
   Effect.tryPromise({
     try: async () => {
-      await boss.createQueue(deliveryQueue);
-      await boss.createQueue(notificationQueue, { policy: "short" });
-      await boss.createQueue(expiryQueue, { policy: "short" });
-      await boss.createQueue(cleanupQueue);
+      await boss.createQueue(deliveryQueue, { notify: true });
+      await boss.createQueue(notificationQueue, { policy: "short", notify: true });
+      await boss.createQueue(expiryQueue, { policy: "short", notify: true });
+      await boss.createQueue(cleanupQueue, { notify: true });
     },
     catch: () => new QueueOperationError(),
   }).pipe(Effect.uninterruptible);
@@ -105,7 +105,7 @@ const makeQueue = (url: Redacted.Redacted<string>, options: QueueOptions) =>
             connectionTimeoutMillis: 5000,
             monitorIntervalSeconds: 10,
             ...(options.background
-              ? {}
+              ? { useListenNotify: true }
               : { supervise: false, schedule: false, registerInstance: false }),
           });
           boss.on("error", onError);

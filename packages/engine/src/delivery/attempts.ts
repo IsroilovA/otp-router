@@ -20,7 +20,7 @@ const publishAttempt = (attempt: typeof PublishedAttempt.Type) =>
   Effect.gen(function* () {
     const sql = yield* PgClient.PgClient;
     const time = yield* databaseTime;
-    const next = yield* Schema.decodeUnknownEffect(AttemptSnapshot)({
+    const next = yield* Schema.decodeEffect(AttemptSnapshot)({
       attemptId: attempt.id,
       operationId: attempt.operation_id,
       projectId: attempt.project_id,

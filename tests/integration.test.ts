@@ -113,7 +113,7 @@ const sendOutcome = (
         new ProviderRejected({
           reason: "throttled",
           diagnosticCode: "integration_fake_throttled",
-          retryAt: Schema.decodeUnknownSync(IsoDateTimeSchema)("2099-01-01T00:00:00.000Z"),
+          retryAt: Schema.decodeSync(IsoDateTimeSchema)("2099-01-01T00:00:00.000Z"),
         }),
       );
     case "configuration-rejected":
@@ -146,7 +146,7 @@ const sendOutcome = (
 };
 
 const providerLayer = (id: string, channel: string, control: ProviderControl) => {
-  const instanceId = Schema.decodeUnknownSync(ProviderInstanceIdSchema)(id);
+  const instanceId = Schema.decodeSync(ProviderInstanceIdSchema)(id);
   const provider: ReadyProvider = {
     instanceId,
     pluginId: "integration-fake",
@@ -1571,7 +1571,7 @@ describe("PostgreSQL integration", () => {
       Effect.scoped(
         Layer.build(
           telegram.make({
-            instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)("fake-primary"),
+            instanceId: Schema.decodeSync(ProviderInstanceIdSchema)("fake-primary"),
             revision: "telegram-test-v1",
             identity: { account: "test" },
             secrets: { apiToken: "test-token" },

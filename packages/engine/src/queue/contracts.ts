@@ -14,10 +14,7 @@ export const notificationQueue = "otp-notification-v1";
 export const expiryQueue = "otp-expiry-v1";
 export const cleanupQueue = "otp-cleanup-v1";
 export type QueueName =
-  | typeof deliveryQueue
-  | typeof notificationQueue
-  | typeof expiryQueue
-  | typeof cleanupQueue;
+  typeof deliveryQueue | typeof notificationQueue | typeof expiryQueue | typeof cleanupQueue;
 
 export class QueueOperationError extends Data.TaggedError("QueueOperationError")<{}> {}
 

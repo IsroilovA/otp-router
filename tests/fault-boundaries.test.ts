@@ -25,7 +25,7 @@ import {
 
 const key = (byte: number): string => Buffer.alloc(32, byte).toString("base64url");
 const sends: ProviderSendInput[] = [];
-const providerId = Schema.decodeUnknownSync(ProviderInstanceIdSchema)("fault-test-provider");
+const providerId = Schema.decodeSync(ProviderInstanceIdSchema)("fault-test-provider");
 const provider: ReadyProvider = {
   instanceId: providerId,
   pluginId: "fault-test-provider",
@@ -383,16 +383,14 @@ describe("PostgreSQL fault boundaries", () => {
     const operationKey = "terminated-create-transaction";
     const queueLock = await stage("queue lock", lockQueueTable());
     try {
-      const attempted = Effect.runPromise(
-        app()
-          .router.create({
-            principalId: "backend",
-            projectId: "demo",
-            key: operationKey,
-            input: createInput,
-            requestId: randomUUID(),
-          })
-          .pipe(Effect.exit),
+      const attempted = Effect.runPromiseExit(
+        app().router.create({
+          principalId: "backend",
+          projectId: "demo",
+          key: operationKey,
+          input: createInput,
+          requestId: randomUUID(),
+        }),
       );
       const pid = await stage("wait for blocked queue insert", blockedQueueInsertPid());
       expect(

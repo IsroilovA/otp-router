@@ -18,20 +18,19 @@ Server Releases include OpenAPI, an image digest reference, and SHA-256 checksum
 
 Versions below `1.0.0` may break compatibility. Release notes must identify supported client/server pairings and upgrade steps for breaking changes. Schema changes follow the [database upgrade procedure](operations.md#database-upgrades). Deployment requirements belong in the [operations guide](operations.md).
 
-## Server 0.6.0, client 0.5.0, and testing 0.1.0
+## Server 0.7.0, client 0.6.0, and testing 0.2.0
 
-Client `0.5.0` supports only server `0.6.0`; the `/v1` path is unchanged but its response shapes are not. Testing `0.1.0` is the initial [in-memory test router](../packages/testing/README.md); it embeds the server `0.6.0` engine and pairs with client `0.5.0`.
+All three require Node.js 26.15.1 or newer, which includes the [26.15.0 security fixes](https://github.com/nodejs/node/releases/tag/v26.15.0) for HTTP and TLS. The HTTP contract is unchanged: client `0.6.0` supports servers `0.7.0` and `0.6.0`. Testing `0.2.0` embeds the server `0.7.0` engine and pairs with client `0.6.0`.
 
-Server `0.6.0` requires a fresh PostgreSQL 19 or newer database. It installs the `runtime-model-v6` baseline directly and rejects `runtime-model-v5` and unknown baselines; there is no migration. Follow the [database replacement procedure](operations.md#database-upgrades) and provision the new database before switching traffic.
+Server `0.7.0` keeps the `runtime-model-v6` baseline, so it upgrades a server `0.6.0` database in place. Its first start migrates the pg-boss schema from version 48 to 49, which adds one index and rewrites no rows. Back up the database, then replace the `0.6.0` processes.
 
-Upgrade callers with the server:
+Workers now wake when a job is created or becomes due instead of waiting for the next poll, and claim waiting jobs back to back. Each process holds one more PostgreSQL connection for this; see [capacity](operations.md#troubleshooting). Queues created by server `0.6.0` keep polling until you enable notifications, then restart the processes:
 
-- Delivery requests with `action: "next"`, the `actions.next` forecast, and the `no_next_provider` reason are removed. Use `resend`, whose `target` names the provider the router will choose, or `select` with an explicit channel or instance.
-- Every action carries a required, nullable `availableAt`; `null` means no known time within the subject's lifetime, so wait for a change event. Each `select` choice has its own forecast. See [action forecasts](api.md#status-and-action-forecasts).
-- Challenge and operation refusals embed the current `challenge` or `operation` snapshot. `incorrect_code` no longer has `reason`; a lockout appears as the embedded challenge's `failed`/`locked` state.
-- Engine diagnostics use the Effect JSON logger: event fields move under `annotations`, the event name is also `message`, and `level` is uppercase (`INFO`). Update log parsers and alerts.
+```sql
+UPDATE pgboss.queue SET notify = true WHERE name LIKE 'otp-%';
+```
 
-Client `0.5.0` adds opt-in same-key retries of ambiguous failures and DTO builders in `@otp-router/client/testing`.
+Upgrading from server `0.5.0` or earlier also requires the fresh database and caller changes in the [server 0.6.0 upgrade steps](https://github.com/IsroilovA/otp-router/pull/16).
 
 ## Changelog
 
@@ -74,7 +73,7 @@ pnpm --filter @otp-router/client pack:check
 pnpm --filter @otp-router/testing pack:check
 ```
 
-Confirm CI passes on Node 26.14.0 and image smoke tests pass on Linux amd64/arm64. Confirm npm trusted publishing and GHCR access are configured. Tests use fake or mocked providers; live delivery requires [provider validation](provider-setup.md).
+Confirm CI passes on Node 26.15.1 and image smoke tests pass on Linux amd64/arm64. Confirm npm trusted publishing and GHCR access are configured. Tests use fake or mocked providers; live delivery requires [provider validation](provider-setup.md).
 
 For each published component, verify its Release and artifacts: server assets and anonymous image pulls, or npm package installation in a clean project. Confirm registry channel tags resolve to the intended versions.
 

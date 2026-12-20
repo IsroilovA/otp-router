@@ -70,7 +70,7 @@ const claimAuthorization = (config: RuntimeConfiguration, job: DeliveryJob) =>
         return undefined;
       const provider = operation.snapshot.providers[attempt.route_position];
       if (provider === undefined) return yield* Effect.die(new Error("Attempt provider missing"));
-      const request = yield* Schema.decodeUnknownEffect(AuthorizationRequest)({
+      const request = yield* Schema.decodeEffect(AuthorizationRequest)({
         deploymentId: config.settings.crypto.deploymentId,
         projectId: operation.project_id,
         attemptId: attempt.id,
@@ -190,7 +190,7 @@ export const authorizeAttempt = (config: RuntimeConfiguration, job: DeliveryJob)
             Effect.flatMap(
               Schema.decodeUnknownEffect(AuthorizationDecision, { onExcessProperty: "error" }),
             ),
-            Effect.catch(() => Effect.succeed(undefined)),
+            Effect.orElseSucceed(() => undefined),
           );
     yield* finishAuthorization(config, claim, decision);
   });

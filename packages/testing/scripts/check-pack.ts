@@ -74,8 +74,8 @@ execFileSync(
     "--no-fund",
     join(temporary, packed.filename),
     join(temporary, client.filename),
-    "typescript@7.0.2",
-    "@types/node@26.6.5",
+    "typescript@7.1.2",
+    "@types/node@26.6.12",
   ],
   { cwd: temporary, stdio: "inherit" },
 );

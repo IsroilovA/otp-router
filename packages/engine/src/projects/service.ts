@@ -27,7 +27,7 @@ export const ProjectsLive = Layer.effect(
     const read = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
       run(transaction(assertCapabilities(config).pipe(Effect.andThen(effect))));
     const pageInput = (input: typeof PageInput.Type) =>
-      Schema.decodeUnknownEffect(PageInput)(input, { onExcessProperty: "error" }).pipe(
+      Schema.decodeEffect(PageInput)(input, { onExcessProperty: "error" }).pipe(
         Effect.mapError(() => new DomainError({ code: "invalid_request" })),
       );
     return {
@@ -57,7 +57,7 @@ export const ProjectsLive = Layer.effect(
               const projects = [];
               for (const row of found.slice(0, limit)) {
                 if (!scoped(permissions, row.id))
-                  return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+                  return yield* new DomainError({ code: "admin_forbidden" });
                 yield* lockProject(row.id);
                 projects.push(yield* projectSnapshot(row.id));
               }
@@ -76,7 +76,7 @@ export const ProjectsLive = Layer.effect(
             yield* projectSnapshot(projectId);
             const cursor = page.cursor ?? "0";
             if (!/^\d{1,10}$/u.test(cursor))
-              return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
+              return yield* new DomainError({ code: "invalid_request" });
             const limit = page.limit ?? 100;
             const found = yield* rows(
               AdminEvent,

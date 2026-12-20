@@ -44,7 +44,7 @@ export const resolvePolicy = (
         !record.data.settings.purposes.includes(purpose) ||
         !(yield* revisionValid("policy", policyId, record.configuration_revision))
       )
-        return yield* Effect.fail(new DomainError({ code: "policy_not_allowed" }));
+        return yield* new DomainError({ code: "policy_not_allowed" });
       const policy = record.data.settings;
       const providers = [];
       for (const id of policy.providerInstanceIds) {
@@ -69,8 +69,7 @@ export const resolvePolicy = (
           accountEpoch: authority.account.epoch,
         });
       }
-      if (providers.length === 0)
-        return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+      if (providers.length === 0) return yield* new DomainError({ code: "delivery_unavailable" });
       return {
         policy,
         revision: record.configuration_revision,
@@ -90,7 +89,7 @@ export const revalidateRoute = (projectId: string, saved: PreparedRoute) =>
       (yield* activeGrant(projectId, "policy", saved.policyId)) !== saved.policyGrantId ||
       !(yield* revisionValid("policy", saved.policyId, saved.policyRevision))
     )
-      return yield* Effect.fail(new DomainError({ code: "policy_not_allowed" }));
+      return yield* new DomainError({ code: "policy_not_allowed" });
     for (const step of saved.providers) {
       const current = yield* instanceAuthority(projectId, step.providerInstanceId, step.grantId);
       if (
@@ -103,6 +102,6 @@ export const revalidateRoute = (projectId: string, saved: PreparedRoute) =>
         current.instance.data.kind !== "instance" ||
         canonical(current.instance.data.settings) !== canonical(step.executionSettings)
       )
-        return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+        return yield* new DomainError({ code: "delivery_unavailable" });
     }
   });

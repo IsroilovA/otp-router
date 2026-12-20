@@ -28,7 +28,7 @@ export const admitOperation = (
   Effect.gen(function* () {
     yield* revalidateRoute(prepared.projectId, prepared.saved);
     if (prepared.owner === "external" && !prepared.saved.policy.external)
-      return yield* Effect.fail(new DomainError({ code: "policy_not_allowed" }));
+      return yield* new DomainError({ code: "policy_not_allowed" });
     const project = yield* findProject(prepared.projectId);
     const saved = { ...prepared.saved, authorizationRequired: project.authorization_required };
     const token = recipientToken(
@@ -45,7 +45,7 @@ export const admitOperation = (
     const deadline = new Date(input.expiresAt);
     const policy = saved.policy;
     if (deadline <= time || deadline.getTime() - time.getTime() > policy.maxLifetimeSeconds * 1000)
-      return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
+      return yield* new DomainError({ code: "invalid_request" });
     yield* checkQuotas(limits, time);
     const target = yield* resolveChoice(
       saved,
@@ -85,7 +85,7 @@ export const attachCode = (
     const time = yield* databaseTime;
     const operation = yield* expire(original, time);
     if (operation.state === "closed" || operation.state === "expired")
-      return yield* Effect.fail(new DomainError({ code: "operation_unavailable" }));
+      return yield* new DomainError({ code: "operation_unavailable" });
     const secret = yield* findSecrets(operation.id);
     const fingerprint = digest(
       config.settings.crypto.fingerprint,
@@ -101,13 +101,13 @@ export const attachCode = (
     );
     if (secret.code_fingerprint !== null) {
       if (!equalDigest(fingerprint.value, secret.code_fingerprint.value))
-        return yield* Effect.fail(new DomainError({ code: "operation_state_conflict" }));
+        return yield* new DomainError({ code: "operation_state_conflict" });
       return operation;
     }
     // Provider changes affect new attachments, not comparison with a saved code.
     for (const provider of operation.snapshot.providers) {
       if (code.length < provider.minCodeLength || code.length > provider.maxCodeLength)
-        return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
+        return yield* new DomainError({ code: "invalid_request" });
     }
     const intentId = yield* createIntent(operation, "initial", { time, principalId });
     const sql = yield* PgClient.PgClient;

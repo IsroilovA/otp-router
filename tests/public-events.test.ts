@@ -53,7 +53,7 @@ const ring = (n: number) => ({
 });
 const provider = (id: string) =>
   FakeProvider.make({
-    instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)(id),
+    instanceId: Schema.decodeSync(ProviderInstanceIdSchema)(id),
     revision: id,
     identity: { account: "fixture" },
     secrets: {},
@@ -124,7 +124,7 @@ const outcome = (id: string, state: "accepted" | "failed" | "uncertain") =>
   );
 const attemptReference = (id: string): CorrelationReference => ({
   _tag: "Attempt",
-  attemptId: Schema.decodeUnknownSync(AttemptIdSchema)(id),
+  attemptId: Schema.decodeSync(AttemptIdSchema)(id),
 });
 const resend = async (id: string) => {
   const harness = app();
@@ -627,9 +627,6 @@ it("runs notification workers independently and retains an expiry job for every 
   notifyAfter = 20;
   await harness.run(
     Effect.gen(function* () {
-      yield* startWorkers({ concurrency: 4, shutdownGraceMs: 30000 }).pipe(
-        Effect.provideService(RouterConfig, harness.configuration),
-      );
       for (let index = 0; index < 2; index++) {
         yield* harness.pg`UPDATE otp_router.quota_events SET occurred_at = clock_timestamp() - interval '31 seconds' WHERE kind = 'admission'`;
         yield* createChallenge(harness.configuration, {
@@ -645,6 +642,10 @@ it("runs notification workers independently and retains an expiry job for every 
           },
         });
       }
+      // Dispatch restarts the recipient cooldown, so admit both challenges before any worker runs.
+      yield* startWorkers({ concurrency: 4, shutdownGraceMs: 30000 }).pipe(
+        Effect.provideService(RouterConfig, harness.configuration),
+      );
       yield* Effect.promise(() => receivedReady.promise).pipe(Effect.timeout("10 seconds"));
     }).pipe(Effect.scoped),
   );

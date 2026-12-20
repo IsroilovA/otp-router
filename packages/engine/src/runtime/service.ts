@@ -44,7 +44,7 @@ export const RuntimeAdministrationLive = Layer.effect(
         read(
           Effect.gen(function* () {
             const permissions = yield* authorizeRuntime(config, actorId, "read");
-            const page = yield* Schema.decodeUnknownEffect(RuntimePageInput)(input);
+            const page = yield* Schema.decodeEffect(RuntimePageInput)(input);
             const limit = page.limit ?? 100;
             const found = yield* rows(
               ResourceRecord,
@@ -62,7 +62,7 @@ export const RuntimeAdministrationLive = Layer.effect(
           Effect.gen(function* () {
             const permissions = yield* authorizeRuntime(config, actorId, "assign");
             if (!scoped(permissions, projectId))
-              return yield* Effect.fail(new DomainError({ code: "admin_forbidden" }));
+              return yield* new DomainError({ code: "admin_forbidden" });
             return yield* rows(
               Assignment,
               sql`SELECT id,project_id AS "projectId",kind,resource_id AS "resourceId",revoked_at IS NOT NULL AS revoked FROM otp_router.runtime_grants WHERE project_id = ${projectId} AND (resource_id IN (SELECT jsonb_array_elements_text(${JSON.stringify(permissions.resourceIds)}::jsonb)) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(${JSON.stringify(permissions.resourcePrefixes)}::jsonb) p(prefix) WHERE starts_with(resource_id,p.prefix))) ORDER BY id`,
@@ -73,9 +73,9 @@ export const RuntimeAdministrationLive = Layer.effect(
         read(
           Effect.gen(function* () {
             yield* authorizeRuntime(config, actorId, "audit", id);
-            const page = yield* Schema.decodeUnknownEffect(RuntimePageInput)(input);
+            const page = yield* Schema.decodeEffect(RuntimePageInput)(input);
             if (page.after !== undefined && !/^\d{1,18}$/u.test(page.after))
-              return yield* Effect.fail(new DomainError({ code: "invalid_request" }));
+              return yield* new DomainError({ code: "invalid_request" });
             const limit = page.limit ?? 100;
             const found = yield* rows(
               Schema.Struct({ ...RuntimeAuditEvent.fields, sequence: Schema.String }),

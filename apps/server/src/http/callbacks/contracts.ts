@@ -23,10 +23,7 @@ export interface WebhookIngestInput {
 }
 
 export type WebhookErrorCode =
-  | "invalid"
-  | "unauthorized"
-  | "unknown_instance"
-  | "temporarily_unavailable";
+  "invalid" | "unauthorized" | "unknown_instance" | "temporarily_unavailable";
 
 export class WebhookError extends Data.TaggedError("WebhookError")<{
   readonly code: WebhookErrorCode;

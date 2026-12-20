@@ -64,8 +64,7 @@ export const providerSendLimits = (providerId: string) =>
       Schema.Struct({ account_id: Schema.String }),
       sql`SELECT account_id FROM otp_router.provider_instances WHERE id = ${providerId}`,
     ))[0];
-    if (instance === undefined)
-      return yield* Effect.fail(new DomainError({ code: "resource_not_found" }));
+    if (instance === undefined) return yield* new DomainError({ code: "resource_not_found" });
     const scopes = yield* rows(
       Schema.Struct({ id: Schema.String, send_limit_15m: Schema.Int, send_limit_24h: Schema.Int }),
       sql`SELECT id,send_limit_15m,send_limit_24h FROM otp_router.allowance_scopes WHERE id IN (
@@ -163,8 +162,7 @@ export const quotaRetryAt = (limits: readonly Limit[], time: Date) =>
 export const checkQuotas = (limits: readonly Limit[], time: Date) =>
   Effect.gen(function* () {
     const retryAt = yield* quotaRetryAt(limits, time);
-    if (retryAt !== undefined)
-      return yield* Effect.fail(new DomainError({ code: "rate_limited", retryAt }));
+    if (retryAt !== undefined) return yield* new DomainError({ code: "rate_limited", retryAt });
   });
 export const countQuotas = (limits: readonly Limit[], eventId: string, time: Date) =>
   Effect.gen(function* () {

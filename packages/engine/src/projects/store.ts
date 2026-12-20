@@ -30,8 +30,7 @@ export const findProject = (id: string) =>
       ProjectRecord,
       sql`SELECT * FROM otp_router.projects WHERE id = ${id}`,
     ))[0];
-    if (project === undefined)
-      return yield* Effect.fail(new DomainError({ code: "project_not_found" }));
+    if (project === undefined) return yield* new DomainError({ code: "project_not_found" });
     return project;
   });
 export const projectSnapshot = (id: string) =>
@@ -71,8 +70,7 @@ export const requireAccess = (projectId: string, principalId: string, sending = 
       Schema.Struct({ id: Schema.String }),
       sql`SELECT id FROM otp_router.project_principal_grants WHERE project_id = ${projectId} AND principal_id = ${principalId} AND revoked_at IS NULL`,
     ))[0];
-    if (grant === undefined)
-      return yield* Effect.fail(new DomainError({ code: "project_access_denied" }));
+    if (grant === undefined) return yield* new DomainError({ code: "project_access_denied" });
     const project = yield* findProject(projectId);
     if (sending) yield* requireActiveProject(project);
     return { project, grantId: grant.id };

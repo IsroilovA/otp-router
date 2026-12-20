@@ -11,15 +11,13 @@ import {
 } from "@otp-router/engine/providers";
 import { TextProvider, textSelector } from "./index.js";
 
-const providerId = Schema.decodeUnknownSync(ProviderInstanceIdSchema)("text-primary");
-const recipient = Schema.decodeUnknownSync(NormalizedPhoneSchema)("+14155552671");
-const operationId = Schema.decodeUnknownSync(OperationIdSchema)(
-  "00000000-0000-4000-8000-000000000000",
-);
-const attemptId = Schema.decodeUnknownSync(AttemptIdSchema)("00000000-0000-4000-8000-000000000001");
-const code = Schema.decodeUnknownSync(OtpCodeSchema)("012345");
-const locale = Schema.decodeUnknownSync(LocaleSchema)("en");
-const expiresAt = Schema.decodeUnknownSync(IsoDateTimeSchema)("2030-01-01T00:00:00Z");
+const providerId = Schema.decodeSync(ProviderInstanceIdSchema)("text-primary");
+const recipient = Schema.decodeSync(NormalizedPhoneSchema)("+14155552671");
+const operationId = Schema.decodeSync(OperationIdSchema)("00000000-0000-4000-8000-000000000000");
+const attemptId = Schema.decodeSync(AttemptIdSchema)("00000000-0000-4000-8000-000000000001");
+const code = Schema.decodeSync(OtpCodeSchema)("012345");
+const locale = Schema.decodeSync(LocaleSchema)("en");
+const expiresAt = Schema.decodeSync(IsoDateTimeSchema)("2030-01-01T00:00:00Z");
 
 const run = Effect.scoped(
   Effect.gen(function* () {

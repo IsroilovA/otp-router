@@ -107,7 +107,7 @@ beforeAll(async () => {
     },
     providerFixtures: ["primary", "secondary"].map((id) =>
       FakeProvider.make({
-        instanceId: Schema.decodeUnknownSync(ProviderInstanceIdSchema)(id),
+        instanceId: Schema.decodeSync(ProviderInstanceIdSchema)(id),
         revision: id,
         identity: { account: "fixture" },
         secrets: {},

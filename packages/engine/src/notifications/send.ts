@@ -79,9 +79,7 @@ export const notifyEvent = (config: RuntimeConfiguration, id: string) =>
       catch: () => new NotificationTransportError(),
     }).pipe(
       Effect.timeout("10 seconds"),
-      Effect.catchTag(["NotificationTransportError", "TimeoutError"], () =>
-        Effect.succeed(undefined),
-      ),
+      Effect.catchTag(["NotificationTransportError", "TimeoutError"], () => Effect.undefined),
     );
     yield* finish(id, claimed.attempts, status);
   });

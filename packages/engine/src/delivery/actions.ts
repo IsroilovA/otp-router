@@ -51,7 +51,7 @@ export const requestSend = (
       operation.recipient_invalid ||
       !(yield* policyUsable(operation))
     )
-      return yield* Effect.fail(new DomainError({ code: "delivery_unavailable" }));
+      return yield* new DomainError({ code: "delivery_unavailable" });
     const current = yield* findAttempt(operation.current_attempt_id);
     const admission = yield* quotaRetryAt([admissionLimit(operation.recipient_token)], time);
     const cooled = withAdmissionCooldown(operation, admission);
@@ -60,7 +60,7 @@ export const requestSend = (
       window: userSendWindow(cooled, time),
     });
     const blocked = userSendBlock(cooled, time, target.retryAt);
-    if (blocked !== undefined) return yield* Effect.fail(new DomainError(blocked));
+    if (blocked !== undefined) return yield* new DomainError(blocked);
     const intentId = yield* createIntent(operation, input.action, { time, principalId });
     const sql = yield* SqlClient.SqlClient;
     yield* suppressPendingAttempts(operation.id);

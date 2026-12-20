@@ -1,7 +1,7 @@
 # Build from the workspace root: docker build -f examples/custom-adapter/Dockerfile .
-FROM node:26.14.0-trixie-slim
+FROM node:26.15.1-trixie-slim
 WORKDIR /app
-RUN npm install --global pnpm@12.28.0
+RUN npm install --global pnpm@12.30.1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/engine/package.json ./packages/engine/package.json
 COPY apps/server/package.json ./apps/server/package.json

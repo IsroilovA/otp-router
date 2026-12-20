@@ -13,7 +13,6 @@ import {
 type Registration = {
   readonly queue: QueueName;
   readonly concurrency: number;
-  readonly pollingIntervalSeconds: number;
 };
 
 export const makeConsumers = (boss: PgBoss, shutdownGraceMs: number) =>
@@ -41,10 +40,10 @@ export const makeConsumers = (boss: PgBoss, shutdownGraceMs: number) =>
     }).pipe(Effect.uninterruptible);
     const awaitRunning = Effect.promise(() => Promise.allSettled(running)).pipe(Effect.asVoid);
     const drain = awaitRunning.pipe(
-      Effect.timeout(shutdownGraceMs),
-      Effect.catchTag("TimeoutError", () =>
-        Effect.sync(interrupt).pipe(Effect.andThen(awaitRunning)),
-      ),
+      Effect.timeoutOrElse({
+        duration: shutdownGraceMs,
+        orElse: () => Effect.sync(interrupt).pipe(Effect.andThen(awaitRunning)),
+      }),
     );
     yield* Effect.acquireRelease(
       Effect.sync(() => boss.on("stopped", stopped)),
@@ -73,7 +72,12 @@ export const makeConsumers = (boss: PgBoss, shutdownGraceMs: number) =>
                 {
                   batchSize: 1,
                   localConcurrency: registration.concurrency,
-                  pollingIntervalSeconds: registration.pollingIntervalSeconds,
+                  burstWhenBatchFull: true,
+                  pollingIntervalSeconds: 0.5,
+                  // Notifications wake workers when jobs are created or become due. Keep this
+                  // fallback short: pg-boss misses a job that becomes due between a worker's empty
+                  // fetch and its lookup of the next deferred job.
+                  notifyPollingIntervalSeconds: 1,
                 },
                 async (jobs) => {
                   for (const job of jobs) {
