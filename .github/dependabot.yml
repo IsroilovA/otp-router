@@ -1,0 +1,43 @@
+# Version updates go to dev. Security updates always target the default branch, main.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    # Effect, Vitest, and lint packages are coupled, so they must move in one PR.
+    groups:
+      npm:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    groups:
+      actions:
+        patterns: ["*"]
+  # A Node image update also needs the other Node pins: see the upgrade-dependencies skill.
+  - package-ecosystem: docker
+    directories:
+      - /apps/server
+      - /examples/custom-adapter
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+    groups:
+      docker:
+        patterns: ["*"]
