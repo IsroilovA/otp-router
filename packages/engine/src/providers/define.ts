@@ -1,14 +1,16 @@
-import { Effect, Layer, type Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import {
   type CallbackInput,
   type CallbackResult,
   type CallbackError,
   ProviderConfigurationError,
+  ProviderContractVersion,
   ProviderInstance,
   type ProviderDefinition,
   type ReadyProvider,
 } from "./contract.js";
 import {
+  isSafeIntegerAtLeast,
   makeTemplateResolver,
   readyMetadata,
   resolveNoTemplate,
@@ -47,10 +49,22 @@ type ProviderSpecification<A, AI, S, SI, C, CI, E, EI, T extends Schema.Json, TI
   }) => (input: CallbackInput) => Effect.Effect<CallbackResult, CallbackError>;
 };
 
-const validConstraint = (value: number, minimum: number): boolean =>
-  Number.isSafeInteger(value) && value >= minimum;
+/** Startup checks registered definitions once; constructing an instance validates only its settings. */
+export const isValidDefinition = (definition: ProviderDefinition): boolean => {
+  const { constraints } = definition;
+  return (
+    definition.version.length > 0 &&
+    Schema.is(Schema.Literal(ProviderContractVersion))(definition.contractVersion) &&
+    definition.schemaVersion.length > 0 &&
+    isSafeIntegerAtLeast(definition.defaultSendTimeoutMs, 1) &&
+    isSafeIntegerAtLeast(constraints.minCodeLength, 1) &&
+    isSafeIntegerAtLeast(constraints.maxCodeLength, constraints.minCodeLength) &&
+    isSafeIntegerAtLeast(constraints.minDeliveryWindowMs, 0) &&
+    definition.diagnosticCodes.every((code) => /^[a-z][a-z0-9_]{0,127}$/u.test(code))
+  );
+};
 
-/** Validates trusted adapter definitions and deployment settings before constructing an instance. */
+/** Builds an adapter that decodes its deployment settings before constructing an instance. */
 export const defineProvider = <
   A,
   AI,
@@ -64,73 +78,55 @@ export const defineProvider = <
   TI = T,
 >(
   specification: ProviderSpecification<A, AI, S, SI, C, CI, E, EI, T, TI>,
-): ProviderDefinition => ({
-  ...specification,
-  makeCallback: (options) =>
-    Effect.gen(function* () {
-      if (specification.callback === undefined) return undefined;
-      const identity = yield* validateProviderConfiguration(
-        specification.identitySchema,
-        options.identity,
-      );
-      const callbackSecrets = yield* validateProviderConfiguration(
-        specification.callbackSecretsSchema,
-        options.callbackSecrets,
-      );
-      const execution = yield* validateProviderConfiguration(
-        specification.executionSchema,
-        options.execution,
-      );
-      return specification.callback({ identity, callbackSecrets, execution });
-    }),
-  make: (options) =>
-    Layer.effect(
-      ProviderInstance,
+): ProviderDefinition => {
+  const decodeSettings = (options: { readonly identity: unknown; readonly execution: unknown }) =>
+    Effect.all({
+      identity: validateProviderConfiguration(specification.identitySchema, options.identity),
+      execution: validateProviderConfiguration(specification.executionSchema, options.execution),
+    });
+  return {
+    ...specification,
+    makeCallback: (options) =>
       Effect.gen(function* () {
-        const identity = yield* validateProviderConfiguration(
-          specification.identitySchema,
-          options.identity,
+        if (specification.callback === undefined) return undefined;
+        const settings = yield* decodeSettings(options);
+        const callbackSecrets = yield* validateProviderConfiguration(
+          specification.callbackSecretsSchema,
+          options.callbackSecrets,
         );
-        const secrets = yield* validateProviderConfiguration(
-          specification.secretsSchema,
-          options.secrets,
-        );
-        const execution = yield* validateProviderConfiguration(
-          specification.executionSchema,
-          options.execution,
-        );
-        const sendTimeoutMs = yield* validateTimeout(
-          options.sendTimeoutMs,
-          specification.defaultSendTimeoutMs,
-        );
-        const { constraints } = specification;
-        if (
-          !validConstraint(constraints.minCodeLength, 1) ||
-          !validConstraint(constraints.maxCodeLength, constraints.minCodeLength) ||
-          !validConstraint(constraints.minDeliveryWindowMs, 0)
-        ) {
-          return yield* new ProviderConfigurationError({ diagnosticCode: "invalid_constraints" });
-        }
-        if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(options.revision)) {
-          return yield* new ProviderConfigurationError({
-            diagnosticCode: "invalid_revision",
-          });
-        }
-        if (specification.diagnosticCodes.some((code) => !/^[a-z][a-z0-9_]{0,127}$/u.test(code))) {
-          return yield* new ProviderConfigurationError({
-            diagnosticCode: "invalid_diagnostic_codes",
-          });
-        }
-        const schema = specification.templateSchema;
-        if (schema !== null) yield* validateAllTemplates(schema, options.templates);
-        const behavior = specification.create({ identity, secrets, execution });
-        return {
-          ...readyMetadata(specification, options, sendTimeoutMs),
-          ...behavior,
-          resolveTemplate:
-            behavior.resolveTemplate ??
-            (schema === null ? resolveNoTemplate : makeTemplateResolver(schema, options.templates)),
-        };
+        return specification.callback({ ...settings, callbackSecrets });
       }),
-    ),
-});
+    make: (options) =>
+      Layer.effect(
+        ProviderInstance,
+        Effect.gen(function* () {
+          const settings = yield* decodeSettings(options);
+          const secrets = yield* validateProviderConfiguration(
+            specification.secretsSchema,
+            options.secrets,
+          );
+          const sendTimeoutMs = yield* validateTimeout(
+            options.sendTimeoutMs,
+            specification.defaultSendTimeoutMs,
+          );
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(options.revision)) {
+            return yield* new ProviderConfigurationError({
+              diagnosticCode: "invalid_revision",
+            });
+          }
+          const schema = specification.templateSchema;
+          if (schema !== null) yield* validateAllTemplates(schema, options.templates);
+          const behavior = specification.create({ ...settings, secrets });
+          return {
+            ...readyMetadata(specification, options, sendTimeoutMs),
+            ...behavior,
+            resolveTemplate:
+              behavior.resolveTemplate ??
+              (schema === null
+                ? resolveNoTemplate
+                : makeTemplateResolver(schema, options.templates)),
+          };
+        }),
+      ),
+  };
+};

@@ -1,7 +1,7 @@
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
 import { expect } from "vitest";
-import { FakeProvider } from "../providers/index.js";
+import { defineProvider, FakeProvider } from "../providers/index.js";
 import { type Configuration, loadConfiguration } from "./config.js";
 
 const ring = (n: number) => ({
@@ -155,5 +155,23 @@ it.effect("rejects duplicate implementations and malformed adapter contracts", (
           adapters: [{ ...FakeProvider, defaultSendTimeoutMs }],
         }).pipe(Effect.result))._tag,
       ).toBe("Failure");
+    const malformed = {
+      ...FakeProvider,
+      templateSchema: null,
+      create: () => ({ send: () => Effect.succeed({}) }),
+    };
+    for (const adapter of [
+      defineProvider({
+        ...malformed,
+        constraints: { minCodeLength: 6, maxCodeLength: 8, minDeliveryWindowMs: Number.NaN },
+      }),
+      defineProvider({ ...malformed, diagnosticCodes: ["Not Allowed"] }),
+    ])
+      expect(
+        yield* loadConfiguration({ ...base, adapters: [adapter] }).pipe(Effect.result),
+      ).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "ConfigurationError", reason: "invalid_provider_registration" },
+      });
   }),
 );

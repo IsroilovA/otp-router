@@ -15,7 +15,7 @@ import {
   type ProviderSendError,
   type SendAccepted,
 } from "./contract.js";
-import { decodeUtf8, validateSendInput } from "./internal.js";
+import { decodeCallbackBody, validateSendInput } from "./internal.js";
 
 const FakeOutcomeSchema = Schema.Literals([
   "accepted",
@@ -129,16 +129,7 @@ const decodeCallback = (
     if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
       return yield* new CallbackAuthenticationError({ diagnosticCode: "invalid_signature" });
     }
-    const text = yield* decodeUtf8(input.body).pipe(
-      Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
-    );
-    const value = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: () => new CallbackFormatError({ diagnosticCode: "invalid_body" }),
-    });
-    const callback = yield* Schema.decodeUnknownEffect(FakeCallbackSchema)(value).pipe(
-      Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
-    );
+    const callback = yield* decodeCallbackBody(FakeCallbackSchema, input.body);
     if (callback.events.length === 0) {
       return yield* new CallbackFormatError({ diagnosticCode: "unsupported_event" });
     }

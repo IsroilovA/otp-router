@@ -12,8 +12,8 @@ import {
 } from "./contract.js";
 import {
   decodeUtf8,
-  encodeJson,
-  parseJson,
+  decodeResponseBody,
+  postJson,
   validateSendInput,
   validateTemplate,
 } from "./internal.js";
@@ -143,24 +143,12 @@ const send = (
       `${config.username}:${Redacted.value(config.password)}`,
       "utf8",
     ).toString("base64");
-    const response = yield* transport
-      .execute({
-        url: config.endpoint,
-        method: "POST",
-        headers: {
-          authorization: `Basic ${credentials}`,
-          "content-type": "application/json; charset=utf-8",
-        },
-        body: encodeJson(body),
-      })
-      .pipe(
-        Effect.mapError(
-          () =>
-            new ProviderUncertain({
-              diagnosticCode: "transport_failure",
-            }),
-        ),
-      );
+    const response = yield* postJson(transport, {
+      url: config.endpoint,
+      authorization: `Basic ${credentials}`,
+      contentType: "application/json; charset=utf-8",
+      body,
+    });
     if (response.status === 200) {
       const responseText = yield* decodeUtf8(response.body);
       if (responseText.trim() !== "Request is received") {
@@ -172,14 +160,10 @@ const send = (
         providerRequestId: requestId,
       };
     }
-    const json = yield* parseJson(response.body);
-    const parsed = yield* Schema.decodeUnknownEffect(PlayMobileErrorSchema)(json).pipe(
-      Effect.mapError(
-        () =>
-          new ProviderUncertain({
-            diagnosticCode: "play_mobile_rejected_unknown",
-          }),
-      ),
+    const parsed = yield* decodeResponseBody(
+      PlayMobileErrorSchema,
+      response.body,
+      "play_mobile_rejected_unknown",
     );
     return yield* mapErrorCode(parsed.error_code);
   });

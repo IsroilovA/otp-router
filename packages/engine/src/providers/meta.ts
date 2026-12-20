@@ -19,9 +19,9 @@ import {
 import {
   callbackTimestamp,
   getHeader,
-  decodeUtf8,
-  encodeJson,
-  parseJson,
+  decodeCallbackBody,
+  decodeResponseBody,
+  postJson,
   validateSendInput,
   validateTemplate,
 } from "./internal.js";
@@ -169,16 +169,7 @@ const decodeMetaEvents = (
       return yield* new CallbackFormatError({ diagnosticCode: "batch_too_large" });
     }
     yield* authenticatePost(input, config);
-    const text = yield* decodeUtf8(input.body).pipe(
-      Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
-    );
-    const value = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: () => new CallbackFormatError({ diagnosticCode: "invalid_body" }),
-    });
-    const callback = yield* Schema.decodeUnknownEffect(MetaCallbackSchema)(value).pipe(
-      Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
-    );
+    const callback = yield* decodeCallbackBody(MetaCallbackSchema, input.body);
     if (
       callback.entry.some(
         (entry) =>
@@ -278,40 +269,20 @@ const send = (
         ],
       },
     };
-    const response = yield* transport
-      .execute({
-        url: `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`,
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${Redacted.value(config.accessToken)}`,
-          "content-type": "application/json",
-        },
-        body: encodeJson(body),
-      })
-      .pipe(
-        Effect.mapError(
-          () =>
-            new ProviderUncertain({
-              diagnosticCode: "transport_failure",
-            }),
-        ),
-      );
+    const response = yield* postJson(transport, {
+      url: `https://graph.facebook.com/${config.apiVersion}/${config.phoneNumberId}/messages`,
+      authorization: `Bearer ${Redacted.value(config.accessToken)}`,
+      body,
+    });
     if (response.status < 200 || response.status >= 300) {
-      const json = yield* parseJson(response.body);
-      const error = yield* Schema.decodeUnknownEffect(MetaErrorSchema)(json).pipe(
-        Effect.mapError(() => new ProviderUncertain({ diagnosticCode: "meta_rejected_unknown" })),
+      const error = yield* decodeResponseBody(
+        MetaErrorSchema,
+        response.body,
+        "meta_rejected_unknown",
       );
       return yield* mapMetaError(error.error.code);
     }
-    const json = yield* parseJson(response.body);
-    const parsed = yield* Schema.decodeUnknownEffect(MetaSendResponseSchema)(json).pipe(
-      Effect.mapError(
-        () =>
-          new ProviderUncertain({
-            diagnosticCode: "invalid_provider_response",
-          }),
-      ),
-    );
+    const parsed = yield* decodeResponseBody(MetaSendResponseSchema, response.body);
     return {
       providerRequestId: parsed.messages[0].id,
     };

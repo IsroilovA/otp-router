@@ -13,11 +13,10 @@ import {
   type ProviderSendInput,
   type ResolvedTemplate,
 } from "./contract.js";
+import type { HttpResponse, HttpTransport } from "./transport.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
-
-export const encodeJson = (value: Schema.Json): Uint8Array => encoder.encode(JSON.stringify(value));
 
 export const decodeUtf8 = (body: Uint8Array): Effect.Effect<string, ProviderUncertain> =>
   Effect.try({
@@ -28,18 +27,58 @@ export const decodeUtf8 = (body: Uint8Array): Effect.Effect<string, ProviderUnce
       }),
   });
 
-export const parseJson = (body: Uint8Array): Effect.Effect<unknown, ProviderUncertain> =>
-  decodeUtf8(body).pipe(
-    Effect.flatMap((text) =>
-      Effect.try({
-        try: () => JSON.parse(text) as unknown,
-        catch: () =>
-          new ProviderUncertain({
-            diagnosticCode: "invalid_provider_response",
-          }),
-      }),
+const decodeJson = <A, I, E>(
+  schema: Schema.Codec<A, I>,
+  body: Uint8Array,
+  failure: { readonly malformed: () => E; readonly mismatched: () => E },
+): Effect.Effect<A, E> =>
+  Effect.try({
+    try: (): unknown => JSON.parse(decoder.decode(body)),
+    catch: failure.malformed,
+  }).pipe(
+    Effect.flatMap((value) =>
+      Schema.decodeUnknownEffect(schema)(value).pipe(Effect.mapError(failure.mismatched)),
     ),
   );
+
+/** Authenticate the raw bytes before calling this. */
+export const decodeCallbackBody = <A, I>(schema: Schema.Codec<A, I>, body: Uint8Array) => {
+  const invalid = () => new CallbackFormatError({ diagnosticCode: "invalid_body" });
+  return decodeJson(schema, body, { malformed: invalid, mismatched: invalid });
+};
+
+/** An unreadable response never proves that the provider rejected the send. */
+export const decodeResponseBody = <A, I>(
+  schema: Schema.Codec<A, I>,
+  body: Uint8Array,
+  mismatchCode = "invalid_provider_response",
+) =>
+  decodeJson(schema, body, {
+    malformed: () => new ProviderUncertain({ diagnosticCode: "invalid_provider_response" }),
+    mismatched: () => new ProviderUncertain({ diagnosticCode: mismatchCode }),
+  });
+
+/** A transport failure can follow provider acceptance, so it is always uncertain. */
+export const postJson = (
+  transport: HttpTransport,
+  request: {
+    readonly url: string;
+    readonly authorization: string;
+    readonly contentType?: string;
+    readonly body: Schema.Json;
+  },
+): Effect.Effect<HttpResponse, ProviderUncertain> =>
+  transport
+    .execute({
+      url: request.url,
+      method: "POST",
+      headers: {
+        authorization: request.authorization,
+        "content-type": request.contentType ?? "application/json",
+      },
+      body: encoder.encode(JSON.stringify(request.body)),
+    })
+    .pipe(Effect.mapError(() => new ProviderUncertain({ diagnosticCode: "transport_failure" })));
 
 export const validateSendInput = (
   input: ProviderSendInput,
@@ -59,15 +98,15 @@ export const validateSendInput = (
   return Effect.void;
 };
 
+export const isSafeIntegerAtLeast = (value: number, minimum: number): boolean =>
+  Number.isSafeInteger(value) && value >= minimum;
+
 export const validateTimeout = (
   sendTimeoutMs: number | undefined,
   defaultSendTimeoutMs: number,
 ): Effect.Effect<number, ProviderConfigurationError> => {
   const timeout = sendTimeoutMs ?? defaultSendTimeoutMs;
-  return Number.isSafeInteger(defaultSendTimeoutMs) &&
-    defaultSendTimeoutMs > 0 &&
-    Number.isSafeInteger(timeout) &&
-    timeout > 0
+  return isSafeIntegerAtLeast(timeout, 1)
     ? Effect.succeed(timeout)
     : Effect.fail(new ProviderConfigurationError({ diagnosticCode: "invalid_send_timeout" }));
 };

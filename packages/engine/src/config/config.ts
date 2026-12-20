@@ -8,6 +8,7 @@ import type { RoutingContext } from "../delivery/input.js";
 import { Identifier } from "../delivery/input.js";
 import { Administration } from "../projects/contracts.js";
 import type { NormalizedPhone, ProviderDefinition } from "../providers/contract.js";
+import { isValidDefinition } from "../providers/define.js";
 import { capabilityFingerprint } from "./capabilities.js";
 
 const bounded = (min: number, max: number) =>
@@ -130,19 +131,7 @@ export const loadConfiguration = (configuration: Configuration) =>
     if (
       adapters.size !== configuration.adapters.length ||
       configuration.adapters.some(
-        (adapter) =>
-          !Schema.is(Identifier)(adapter.id) ||
-          adapter.version.length === 0 ||
-          !Schema.is(Schema.Literal(2))(adapter.contractVersion) ||
-          adapter.schemaVersion.length === 0 ||
-          !Number.isSafeInteger(adapter.defaultSendTimeoutMs) ||
-          adapter.defaultSendTimeoutMs <= 0 ||
-          !Number.isSafeInteger(adapter.constraints.minCodeLength) ||
-          adapter.constraints.minCodeLength < 1 ||
-          !Number.isSafeInteger(adapter.constraints.maxCodeLength) ||
-          adapter.constraints.maxCodeLength < adapter.constraints.minCodeLength ||
-          !Number.isSafeInteger(adapter.constraints.minDeliveryWindowMs) ||
-          adapter.constraints.minDeliveryWindowMs < 0,
+        (adapter) => !Schema.is(Identifier)(adapter.id) || !isValidDefinition(adapter),
       )
     )
       return yield* invalid("invalid_provider_registration");
@@ -162,8 +151,9 @@ export const loadConfiguration = (configuration: Configuration) =>
       selectors: new Map(Object.entries(configuration.selectors ?? {})),
       ...(authorizer === undefined ? {} : { authorizer }),
     };
-    return {
+    const loaded: RuntimeConfiguration = {
       ...runtime,
       capabilityFingerprint: capabilityFingerprint(runtime),
-    } satisfies RuntimeConfiguration;
+    };
+    return loaded;
   });

@@ -19,9 +19,9 @@ import {
 import {
   callbackTimestamp,
   getHeader,
-  decodeUtf8,
-  encodeJson,
-  parseJson,
+  decodeCallbackBody,
+  decodeResponseBody,
+  postJson,
   resolveNoTemplate,
   validateTemplate,
   validateSendInput,
@@ -132,16 +132,7 @@ const callbackEvent = (
       return yield* new CallbackFormatError({ diagnosticCode: "batch_too_large" });
     }
     yield* authenticateCallback(input, config);
-    const text = yield* decodeUtf8(input.body).pipe(
-      Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
-    );
-    const json = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: () => new CallbackFormatError({ diagnosticCode: "invalid_body" }),
-    });
-    const report = yield* Schema.decodeUnknownEffect(TelegramCallbackSchema)(json).pipe(
-      Effect.mapError(() => new CallbackFormatError({ diagnosticCode: "invalid_body" })),
-    );
+    const report = yield* decodeCallbackBody(TelegramCallbackSchema, input.body);
     const status = report.delivery_status.status;
     const providerEventTime = yield* callbackTimestamp(report.delivery_status.updated_at);
     const event: NormalizedDeliveryEvent = {
@@ -207,24 +198,11 @@ const send = (
     };
     if (config.senderUsername !== undefined) body["sender_username"] = config.senderUsername;
     if (config.callbackUrl !== undefined) body["callback_url"] = config.callbackUrl;
-    const response = yield* transport
-      .execute({
-        url: "https://gatewayapi.telegram.org/sendVerificationMessage",
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${Redacted.value(config.apiToken)}`,
-          "content-type": "application/json",
-        },
-        body: encodeJson(body),
-      })
-      .pipe(
-        Effect.mapError(
-          () =>
-            new ProviderUncertain({
-              diagnosticCode: "transport_failure",
-            }),
-        ),
-      );
+    const response = yield* postJson(transport, {
+      url: "https://gatewayapi.telegram.org/sendVerificationMessage",
+      authorization: `Bearer ${Redacted.value(config.apiToken)}`,
+      body,
+    });
     // A server/proxy failure or HTTP timeout is not an application rejection,
     // even when its body resembles the Gateway error envelope.
     const successfulHttp = response.status >= 200 && response.status < 300;
@@ -232,15 +210,7 @@ const send = (
       response.status >= 400 && response.status < 500 && response.status !== 408;
     if (!successfulHttp && !clientErrorHttp)
       return yield* new ProviderUncertain({ diagnosticCode: "unexpected_http_status" });
-    const json = yield* parseJson(response.body);
-    const parsed = yield* Schema.decodeUnknownEffect(TelegramResponseSchema)(json).pipe(
-      Effect.mapError(
-        () =>
-          new ProviderUncertain({
-            diagnosticCode: "invalid_provider_response",
-          }),
-      ),
-    );
+    const parsed = yield* decodeResponseBody(TelegramResponseSchema, response.body);
     if (!parsed.ok) return yield* mapTelegramError(parsed.error);
     if (!successfulHttp)
       return yield* new ProviderUncertain({ diagnosticCode: "invalid_provider_response" });

@@ -15,7 +15,6 @@ import {
   type ProviderSendInput,
   type ReadyProvider,
 } from "./contract.js";
-import { defineProvider } from "./define.js";
 import { FakeProvider, signFakeCallback, type FakeOutcome } from "./fake.js";
 import { makeMetaDefinition } from "./meta.js";
 import { makePlayMobileDefinition, PlayMobileTemplateSchema } from "./play-mobile.js";
@@ -737,32 +736,5 @@ it.effect("maps documented Meta rejections but preserves internal and unknown un
       });
     }
     expect(calls).toBe(7);
-  }),
-);
-
-it.effect("validates custom adapter construction through the shared definition helper", () =>
-  Effect.gen(function* () {
-    const invalid = defineProvider({
-      ...FakeProvider,
-      constraints: { minCodeLength: 6, maxCodeLength: 8, minDeliveryWindowMs: Number.NaN },
-      templateSchema: null,
-      create: () => ({ send: () => Effect.succeed({}) }),
-    });
-    const outcome = yield* Effect.result(
-      Effect.scoped(
-        Layer.build(
-          invalid.make({
-            instanceId,
-            revision: "v1",
-            ...fakeConfig("accepted"),
-            templates: {},
-          }),
-        ),
-      ),
-    );
-    expect(outcome).toMatchObject({
-      _tag: "Failure",
-      failure: { _tag: "ProviderConfigurationError", diagnosticCode: "invalid_constraints" },
-    });
   }),
 );
