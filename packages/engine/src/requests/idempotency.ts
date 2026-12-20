@@ -17,7 +17,7 @@ const Receipt = Schema.Struct({
 });
 
 /** One idempotent mutation. A code is fingerprinted apart from the other input, so it can be erased. */
-export interface RequestIdentity {
+interface RequestIdentity {
   readonly identity: string;
   readonly capability: Capability;
   readonly input: object;

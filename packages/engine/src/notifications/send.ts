@@ -7,11 +7,9 @@ import { databaseTime, transaction } from "../database/transaction.js";
 import { enqueueNotification, enqueueNotifications } from "../queue/jobs.js";
 
 const attemptLimit = 12;
-export class NotificationTransportError extends Data.TaggedError(
-  "NotificationTransportError",
-)<{}> {}
+class NotificationTransportError extends Data.TaggedError("NotificationTransportError")<{}> {}
 const Claimed = Schema.Struct({ body: Schema.String, attempts: Schema.Int });
-export const signingHeaders = (secret: string, eventId: string, body: string, time: Date) => ({
+const signingHeaders = (secret: string, eventId: string, body: string, time: Date) => ({
   "content-type": "application/json",
   "webhook-id": eventId,
   "webhook-timestamp": String(Math.floor(time.getTime() / 1000)),

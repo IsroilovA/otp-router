@@ -4,7 +4,7 @@ import { rows } from "../database/query.js";
 import { DomainError } from "../errors.js";
 import { Grant, ProjectSnapshot } from "./contracts.js";
 
-export const ProjectRecord = Schema.Struct({
+const ProjectRecord = Schema.Struct({
   id: Schema.String,
   state: ProjectSnapshot.fields.state,
   revision: Schema.Int,

@@ -57,7 +57,7 @@ const SendAccount = Schema.Struct({
   send_version: Schema.NullOr(Schema.String),
   ciphertext: Schema.NullOr(Ciphertext),
 });
-export type SendAccount = typeof SendAccount.Type;
+type SendAccount = typeof SendAccount.Type;
 /** Provider accounts with their current send credential, keyed by account ID. */
 export const loadSendAccounts = (accountIds: readonly string[]) =>
   Effect.gen(function* () {

@@ -4,6 +4,7 @@ import { assertCapabilities } from "../config/deployment.js";
 import { RouterConfig } from "../config/runtime.js";
 import { rows } from "../database/query.js";
 import { transaction } from "../database/transaction.js";
+import { decodeRequest } from "../requests/input.js";
 import { DomainError } from "../errors.js";
 import { scoped } from "../projects/permissions.js";
 import {
@@ -44,7 +45,7 @@ export const RuntimeAdministrationLive = Layer.effect(
         read(
           Effect.gen(function* () {
             const permissions = yield* authorizeRuntime(config, actorId, "read");
-            const page = yield* Schema.decodeEffect(RuntimePageInput)(input);
+            const page = yield* decodeRequest(RuntimePageInput, input);
             const limit = page.limit ?? 100;
             const found = yield* readResources(
               kind,
@@ -73,7 +74,7 @@ export const RuntimeAdministrationLive = Layer.effect(
         read(
           Effect.gen(function* () {
             yield* authorizeRuntime(config, actorId, "audit", id);
-            const page = yield* Schema.decodeEffect(RuntimePageInput)(input);
+            const page = yield* decodeRequest(RuntimePageInput, input);
             if (page.after !== undefined && !/^\d{1,18}$/u.test(page.after))
               return yield* new DomainError({ code: "invalid_request" });
             const limit = page.limit ?? 100;

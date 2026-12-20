@@ -204,7 +204,7 @@ export const buildSnapshot = (locked: LockedOperation, facts: SendFacts) => {
 };
 // Acceptance survives another delivery's failure or uncertainty. Only confirmed final
 // failure of that accepted delivery invalidates its evidence.
-export const overallState = (
+const overallState = (
   operation: Pick<Operation, "state" | "processing_started">,
   delivery: Pick<Attempt, "state" | "diagnostic_code" | "failure_category">,
   accepted: boolean,

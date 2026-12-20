@@ -34,7 +34,7 @@ export const projectBlock = (projectId: string) =>
   });
 const earlier = (a: Date, b: Date) => (a < b ? a : b);
 
-export interface Claim {
+interface Claim {
   readonly request: AuthorizationRequest;
   readonly generation: number;
 }

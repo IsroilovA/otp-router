@@ -6,6 +6,7 @@ import { assertCapabilities } from "../config/deployment.js";
 import { canonical, Digest, digest, equalDigest } from "../crypto.js";
 import { rows } from "../database/query.js";
 import { transaction } from "../database/transaction.js";
+import { decodeRequest } from "../requests/input.js";
 import { DomainError } from "../errors.js";
 import { scoped } from "../projects/permissions.js";
 import { findProject, lockProject } from "../projects/store.js";
@@ -26,7 +27,7 @@ import {
   validateJson,
 } from "./validation.js";
 
-export const runtimeScoped = (
+const runtimeScoped = (
   permissions: RuntimeConfiguration["settings"]["administration"]["administrators"][string],
   id: string,
 ) =>
@@ -197,9 +198,7 @@ const changeResource = (
   });
 export const mutateRuntime = (config: RuntimeConfiguration, input: typeof RuntimeRequest.Type) =>
   Effect.gen(function* () {
-    const { actorId, key, command } = yield* Schema.decodeEffect(RuntimeRequest)(input, {
-      onExcessProperty: "error",
-    }).pipe(Effect.mapError(invalidRuntime));
+    const { actorId, key, command } = yield* decodeRequest(RuntimeRequest, input);
     const permissions = yield* authorizeRuntime(
       config,
       actorId,

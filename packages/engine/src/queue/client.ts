@@ -92,7 +92,7 @@ const runDue = <R>(boss: PgBoss, name: QueueName, handler: JobHandler<R>) =>
     }
   });
 
-export interface QueueOptions {
+interface QueueOptions {
   // Disable pg-boss supervision, monitoring, cron scheduling and instance registration when the
   // embedding runs jobs itself through runDue instead of background workers.
   readonly background: boolean;

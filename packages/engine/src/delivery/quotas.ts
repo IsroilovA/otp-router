@@ -3,7 +3,7 @@ import { Effect, Schema } from "effect";
 import { rows } from "../database/query.js";
 import type { Settings } from "../config/config.js";
 import type { RouteFacts, RouteStep } from "../runtime/route.js";
-export interface QuotaScope {
+interface QuotaScope {
   readonly scope: "recipient" | "project" | "shared" | "deployment";
   readonly scopeId: string;
 }

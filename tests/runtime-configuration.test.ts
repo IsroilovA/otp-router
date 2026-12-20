@@ -962,6 +962,16 @@ it.each(["policy", "instance"] as const)(
   },
 );
 
+it("reports a malformed resource or audit page as an invalid request", async () => {
+  const page = { limit: 101 };
+  await expect(
+    Effect.runPromise(app().runtime.list("admin", "instance", page)),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(
+    Effect.runPromise(app().runtime.audit("admin", "instance", "r-first", page)),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+});
+
 it("requires explicit account-wide access and rejects invalid policy bounds atomically", async () => {
   const account = await read("account", "r-account-one");
   const command = {
