@@ -53,7 +53,7 @@ const command = (executable: string, args: readonly string[]): Promise<CommandRe
 
 const removeContainer = async (name: string): Promise<void> => {
   try {
-    await command("docker", ["rm", "--force", name]);
+    await command("docker", ["rm", "--force", "--volumes", name]);
   } catch {
     // A failed startup can remove the --rm container before cleanup runs.
   }
