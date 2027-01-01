@@ -1,22 +1,23 @@
-FROM node:26.15.1-trixie-slim AS build
+# The lockfile alone selects the packages, so manifest edits that leave it unchanged reuse the download.
+FROM node:26.15.1-trixie-slim AS packages
 WORKDIR /app
-RUN npm install --global pnpm@12.30.1
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN npm install --global pnpm@12.31.0
+COPY pnpm-lock.yaml pnpm-workspace.yaml ./
+# Keep only the store: an offline --prod install would leave fetched development packages in place.
+RUN pnpm fetch --filter '{apps/server}...' && rm -rf node_modules
+COPY package.json ./
 COPY packages/engine/package.json ./packages/engine/package.json
 COPY apps/server/package.json ./apps/server/package.json
-RUN pnpm install --filter '@otp-router/server...' --frozen-lockfile
+
+FROM packages AS build
+RUN pnpm install --filter '@otp-router/server...' --frozen-lockfile --offline
 COPY tsconfig.base.json ./
 COPY packages/engine ./packages/engine
 COPY apps/server ./apps/server
 RUN pnpm --filter @otp-router/engine build && pnpm --filter @otp-router/server build
 
-FROM node:26.15.1-trixie-slim AS production-dependencies
-WORKDIR /app
-RUN npm install --global pnpm@12.30.1
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-COPY packages/engine/package.json ./packages/engine/package.json
-COPY apps/server/package.json ./apps/server/package.json
-RUN pnpm install --filter '@otp-router/server...' --frozen-lockfile --prod
+FROM packages AS production-dependencies
+RUN pnpm install --filter '@otp-router/server...' --frozen-lockfile --offline --prod
 
 FROM node:26.15.1-trixie-slim AS runtime
 WORKDIR /app

@@ -1,6 +1,6 @@
 {
   "name": "@otp-router/server",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,9 +11,9 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
-    "@effect/platform-node": "4.2.1",
+    "@effect/platform-node": "4.2.3",
     "@otp-router/engine": "workspace:*",
-    "effect": "4.2.1",
+    "effect": "4.2.3",
     "jsonc-parser": "3.3.1"
   },
   "exports": {

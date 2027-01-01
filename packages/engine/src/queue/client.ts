@@ -11,6 +11,7 @@ import {
   type JobHandler,
   type QueueName,
 } from "./contracts.js";
+import { observeQueue } from "./diagnostics.js";
 
 export class QueueLifecycleError extends Data.TaggedError("QueueLifecycleError")<{
   readonly operation: "create" | "start" | "stop";
@@ -100,42 +101,27 @@ interface QueueOptions {
 
 const makeQueue = (url: Redacted.Redacted<string>, options: QueueOptions) =>
   Effect.gen(function* () {
-    const runtime = yield* Effect.context<never>();
-    // EventEmitter callbacks are an external runtime boundary. Never log raw errors.
-    const onError = () => Effect.runSyncWith(runtime)(Effect.logError("pg-boss background error"));
-    const onWarning = () => Effect.runSyncWith(runtime)(Effect.logWarning("pg-boss warning"));
-    const client = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => {
-          const boss = new PgBoss({
-            connectionString: Redacted.value(url),
-            application_name: "otp_router_queue",
-            max: 6,
-            connectionTimeoutMillis: 5000,
-            monitorIntervalSeconds: 10,
-            ...(options.background
-              ? { useListenNotify: true }
-              : { supervise: false, schedule: false, registerInstance: false }),
-          });
-          boss.on("error", onError);
-          boss.on("warning", onWarning);
-          return boss;
-        },
-        catch: () => new QueueLifecycleError({ operation: "create" }),
-      }),
-      (boss) =>
-        Effect.tryPromise({
-          try: () => boss.stop({ graceful: true, close: true, timeout: 30_000 }),
-          catch: () => new QueueLifecycleError({ operation: "stop" }),
-        }).pipe(
-          Effect.orDie,
-          Effect.ensuring(
-            Effect.sync(() => {
-              boss.off("error", onError);
-              boss.off("warning", onWarning);
-            }),
-          ),
-        ),
+    const client = yield* Effect.try({
+      try: () =>
+        new PgBoss({
+          connectionString: Redacted.value(url),
+          application_name: "otp_router_queue",
+          max: 6,
+          connectionTimeoutMillis: 5000,
+          monitorIntervalSeconds: 10,
+          ...(options.background
+            ? { useListenNotify: true }
+            : { supervise: false, schedule: false, registerInstance: false }),
+        }),
+      catch: () => new QueueLifecycleError({ operation: "create" }),
+    });
+    // Observe before registering stop, so errors emitted while stopping still have a listener.
+    yield* observeQueue(client);
+    yield* Effect.addFinalizer(() =>
+      Effect.tryPromise({
+        try: () => client.stop({ graceful: true, close: true, timeout: 30_000 }),
+        catch: () => new QueueLifecycleError({ operation: "stop" }),
+      }).pipe(Effect.orDie),
     );
     // pg-boss start cannot be aborted; await it before allowing scope cleanup.
     yield* Effect.tryPromise({

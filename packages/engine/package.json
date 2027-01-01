@@ -10,10 +10,10 @@
     "build": "node --eval \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc --project tsconfig.build.json"
   },
   "dependencies": {
-    "@effect/sql-pg": "4.2.1",
-    "effect": "4.2.1",
+    "@effect/sql-pg": "4.2.3",
+    "effect": "4.2.3",
     "libphonenumber-js": "1.13.19",
-    "pg-boss": "12.43.0",
+    "pg-boss": "12.44.0",
     "standardwebhooks": "1.4.2"
   },
   "exports": {

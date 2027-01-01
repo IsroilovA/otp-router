@@ -87,8 +87,11 @@ Run `docker compose ps` and `docker compose logs --tail=100 router` with the sam
 - Capability mismatch: compare executable contracts across roles and follow the [deployment replacement procedure](#configuration-changes).
 - Missing retained keys: restore their original IDs and bytes.
 - Database/queue startup failure: check reachability, credentials, migration privileges, and artifact/schema compatibility.
+- `queue_listener_disconnected`: workers lost job notifications and poll every second until `queue_listener_connected`. Repeated disconnects usually mean an unstable or transaction-pooled connection.
+- `queue_warning`: `type` is a [pg-boss warning](https://pgboss.io/api/events#warning). `queue_backlog` means workers are not keeping up; `slow_query` and `clock_skew` point to PostgreSQL.
+- `queue_background_error`: `version_row_locked` means another session holds a lock on the queue's version row, usually through a transaction left open; [find and end it](https://pgboss.io/api/events#version-row-locked). For `unknown`, check PostgreSQL availability and its log.
 - Persistent pending deliveries: check worker availability and configuration across roles.
 - Fake delivery remains accepted: expected; the fake provider sends no message or delivery receipt.
 - Quota or request conflicts: follow [HTTP retry rules](api.md#idempotency); fresh keys do not bypass limits.
 
-Budget PostgreSQL connections across replicas and worker concurrency. Each role holds one connection for its live capability registration, leaving nine of the application pool’s ten connections available for request work. The queue uses up to six more connections and one for job notifications; that one needs a direct or session-pooled connection, and workers poll every half second without it. Measure capacity for the intended environment with `pnpm exec vitest run --config vitest.benchmark.config.ts`; local measurements are not production guarantees.
+Budget PostgreSQL connections across replicas and worker concurrency. Each role holds one connection for its live capability registration, leaving nine of the application pool’s ten connections available for request work. The queue uses up to six more connections and one for job notifications; that one needs a direct or session-pooled connection, and workers poll every half second when it cannot be established. Measure capacity for the intended environment with `pnpm exec vitest run --config vitest.benchmark.config.ts`; local measurements are not production guarantees.
