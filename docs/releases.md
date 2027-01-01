@@ -18,9 +18,13 @@ Server Releases include OpenAPI, an image digest reference, and SHA-256 checksum
 
 Versions below `1.0.0` may break compatibility. Release notes must identify supported client/server pairings and upgrade steps for breaking changes. Schema changes follow the [database upgrade procedure](operations.md#database-upgrades). Deployment requirements belong in the [operations guide](operations.md).
 
-## Server 0.8.0, client 0.6.0, and testing 0.3.0
+## Server 0.8.1, client 0.6.1, and testing 0.3.1
 
-The HTTP contract is unchanged: client `0.6.0` supports servers `0.8.0`, `0.7.0`, and `0.6.0`. Testing `0.3.0` embeds the server `0.8.0` engine and pairs with client `0.6.0`. All three require Node.js 26.15.1 or newer.
+The HTTP contract is unchanged: client `0.6.1` supports servers `0.8.1`, `0.8.0`, `0.7.0`, and `0.6.0`. Testing `0.3.1` embeds the server `0.8.1` engine and pairs with client `0.6.1`. All three require Node.js 26.15.1 or newer.
+
+Server `0.8.1` upgrades a server `0.8.0` database in place; neither the router baseline nor the pg-boss schema changes. It logs queue problems as `queue_warning`, `queue_background_error`, and `queue_listener_disconnected` instead of `pg-boss warning` and `pg-boss background error`, so update alerts that match the old text. See [troubleshooting](operations.md#troubleshooting).
+
+## Server 0.8.0
 
 Server `0.8.0` requires a fresh database: it uses the `runtime-model-v7` baseline and rejects any earlier one, without migration. Follow the [database upgrade procedure](operations.md#database-upgrades). Recent sends and guesses are not carried over, so wait the full 24-hour quota window before sending through the new database if limits must hold across the switch. Request keys are not carried over either: never retry an old request against the new service.
 

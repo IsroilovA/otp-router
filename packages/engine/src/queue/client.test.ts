@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Redacted, Context, Effect, Exit, Fiber, Layer } from "effect";
+import { Redacted, Context, Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 import { PgBoss, type Job } from "pg-boss";
 import { vi } from "vitest";
@@ -24,6 +24,55 @@ it.effect("cleans up failed startup and omits the driver's sensitive error", () 
   }),
 );
 
+it.effect("labels background queue events without logging their sensitive details", () =>
+  Effect.gen(function* () {
+    const sensitive = "postgres://user:secret@host";
+    const output: string[] = [];
+    vi.spyOn(PgBoss.prototype, "start").mockImplementation(async function (this: PgBoss) {
+      this.emit("listening", { attempts: 1, reconnected: false });
+      this.emit("notListening");
+      this.emit("warning", {
+        type: "slow_query",
+        message: sensitive,
+        data: { elapsed: 31, sql: sensitive, values: [sensitive] },
+      });
+      this.emit(
+        "error",
+        Object.assign(new Error(sensitive), {
+          code: "PGBOSS_VERSION_ROW_LOCKED",
+          holder: { userName: sensitive },
+        }),
+      );
+      return this;
+    });
+    // An error without a listener would throw out of stop and fail the scope.
+    vi.spyOn(PgBoss.prototype, "stop").mockImplementation(async function (this: PgBoss) {
+      this.emit("error", Object.assign(new Error(sensitive), { code: sensitive }));
+    });
+    yield* buildQueue.pipe(
+      Effect.provide(
+        Logger.layer([Logger.map(Logger.formatJson, (line) => void output.push(line))]),
+      ),
+    );
+    expect(output.map((line): unknown => JSON.parse(line))).toMatchObject([
+      { level: "INFO", message: "queue_listener_connected" },
+      { level: "WARN", message: "queue_listener_disconnected" },
+      {
+        level: "WARN",
+        message: "queue_warning",
+        annotations: { type: "slow_query" },
+      },
+      {
+        level: "ERROR",
+        message: "queue_background_error",
+        annotations: { reason: "version_row_locked" },
+      },
+      { level: "ERROR", message: "queue_background_error", annotations: { reason: "unknown" } },
+    ]);
+    expect(output.join("\n")).not.toContain("secret");
+  }),
+);
+
 it.effect("waits for in-flight startup before releasing an interrupted scope", () =>
   Effect.gen(function* () {
     const started = Promise.withResolvers<PgBoss>();
@@ -42,8 +91,8 @@ it.effect("waits for in-flight startup before releasing an interrupted scope", (
     const result = yield* Fiber.await(fiber);
     expect(Exit.hasInterrupts(result)).toBe(true);
     expect(stop).toHaveBeenCalledOnce();
-    expect(boss.listenerCount("error")).toBe(0);
-    expect(boss.listenerCount("warning")).toBe(0);
+    for (const event of ["error", "warning", "listening", "notListening"])
+      expect(boss.listenerCount(event)).toBe(0);
   }),
 );
 

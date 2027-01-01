@@ -75,8 +75,7 @@ export const makeConsumers = (boss: PgBoss, shutdownGraceMs: number) =>
                   burstWhenBatchFull: true,
                   pollingIntervalSeconds: 0.5,
                   // Notifications wake workers when jobs are created or become due. Keep this
-                  // fallback short: pg-boss misses a job that becomes due between a worker's empty
-                  // fetch and its lookup of the next deferred job.
+                  // fallback short: workers rely on it alone while the listener is disconnected.
                   notifyPollingIntervalSeconds: 1,
                 },
                 async (jobs) => {
